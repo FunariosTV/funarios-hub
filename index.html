@@ -403,11 +403,23 @@ table.tbl{width:100%;border-collapse:collapse;font-size:14px}
     <img src="logo.png" alt="" width="64" height="64" style="display:block">
     <h1 class="brand-font app-name">FUNarios Hub</h1>
     <p>Back-end operations for the FUNarios team. Sign in with the login your admin sent you.</p>
-    <div class="field"><label class="lbl" for="lu">Username</label><input class="in" id="lu" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required></div>
+    <div class="field"><label class="lbl" for="lu">Username or email</label><input class="in" id="lu" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required></div>
     <div class="field"><label class="lbl" for="lp">Password</label><div class="pw-wrap"><input class="in" id="lp" type="password" autocomplete="current-password" required><button type="button" id="pwToggle">Show</button></div></div>
     <button class="btn" id="loginBtn" type="submit">Sign in</button>
     <div class="err" id="loginErr" style="margin-top:12px;min-height:20px"></div>
     <div class="tiny dim" style="margin-top:6px">Forgot your password? Ask your admin to reset it.</div>
+    <div class="tiny" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">Actor on a FUNarios call sheet? <a href="#/join" id="toJoin">Create your account</a></div>
+  </form>
+  <form class="login-card hidden" id="joinForm" autocomplete="on">
+    <img src="logo.png" alt="" width="64" height="64" style="display:block">
+    <h1 class="brand-font">Join FUNarios</h1>
+    <p>For actors on a FUNarios call sheet: see your call times, order your shoot-day food and fill out your paperwork.</p>
+    <div class="field"><label class="lbl" for="jn">Full name</label><input class="in" id="jn" autocomplete="name" required></div>
+    <div class="field"><label class="lbl" for="je">Email (the one your call sheet was sent to)</label><input class="in" id="je" type="email" autocomplete="email" required></div>
+    <div class="field"><label class="lbl" for="jp">Password (8+ characters)</label><input class="in" id="jp" type="password" autocomplete="new-password" minlength="8" required></div>
+    <button class="btn" id="joinBtn" type="submit">Create account</button>
+    <div class="err" id="joinErr" style="margin-top:12px;min-height:20px"></div>
+    <div class="tiny" style="margin-top:6px"><a href="#/" id="toLogin">Already have an account? Sign in</a></div>
   </form>
 </section>
 
@@ -814,10 +826,11 @@ async function renderRoute(opts) {
 }
 // soft = a quiet refresh of the same page (live update): keep scroll, no loading skeleton.
 async function renderOnce(soft) {
-  const newRoute = parseHash();
+  let newRoute = parseHash();
   if (soft && S.route && (newRoute.name !== S.route.name || newRoute.arg !== S.route.arg)) soft = false;
   const keepY = window.scrollY;
   if (!soft) closeAll();
+  if (isActor() && newRoute.name !== 'my') newRoute = { name: 'my', arg: '' };
   S.route = newRoute;
   const { name, arg } = S.route;
   const main = $('#view');
@@ -1014,6 +1027,8 @@ function buildNav() {
       `<button class="nav-item" data-route="${m.key}" data-href="${routeFor(m.key)}">${icon(m.icon)}<span>${esc(m.label)}</span><span class="count hidden" data-count="${m.key}"></span></button>`).join('') + '</div>';
   });
   if (S.boot.isAdmin) html += `<div class="nav-group"><h6>Admin</h6><button class="nav-item" data-route="admin" data-href="#/admin">${icon('shield')}Users &amp; Access</button></div>`;
+  if (isActor()) html = `<div class="nav-group"><button class="nav-item" data-route="my" data-href="#/my">${icon('clapper')}<span>My Shoots</span></button></div>`;
+  else if (S.boot.isAdmin || String(S.boot.user.role).toLowerCase() === 'owner') html = html.replace('</div>', `<button class="nav-item" data-route="analytics" data-href="#/analytics">${icon('chart')}<span>Analytics</span></button></div>`);
   $('#nav').innerHTML = html;
   $$('#nav .nav-item').forEach(b => b.onclick = () => go(b.dataset.href || '#/home'));
 
@@ -1025,6 +1040,7 @@ function buildNav() {
   }).join('') + `<button id="moreBtn">${icon('menu')}More</button>`;
   $$('#bottomNav button[data-href]').forEach(b => b.onclick = () => go(b.dataset.href));
   $('#moreBtn').onclick = openSide;
+  if (isActor()) $('#bottomNav').innerHTML = '';
 
   const u = S.boot.user;
   $('#whoName').textContent = u.fullName || u.username;
@@ -1092,6 +1108,21 @@ function initLogin() {
       await boot();
     } catch (x) { err.textContent = x.message; }
     btn.disabled = false; btn.textContent = 'Sign in';
+  });
+  const showJoin = on => { $('#joinForm').classList.toggle('hidden', !on); form.classList.toggle('hidden', on); };
+  $('#toJoin').onclick = e => { e.preventDefault(); showJoin(true); };
+  $('#toLogin').onclick = e => { e.preventDefault(); showJoin(false); };
+  if (/^#\/join/.test(location.hash)) showJoin(true);
+  $('#joinForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const jb = $('#joinBtn'), je = $('#joinErr'); jb.disabled = true; jb.textContent = 'Creating…'; je.textContent = '';
+    try {
+      const email = $('#je').value.trim(), pass = $('#jp').value;
+      const out = await api('actorSignup', { name: $('#jn').value.trim(), email, password: pass });
+      if (out.approved) { jb.textContent = 'Signing in…'; await liveSignIn(email, pass); location.hash = '#/my'; await boot(); }
+      else { je.style.color = 'var(--text)'; je.innerHTML = '✅ Account created. Your email isn\'t on a call sheet yet, so FUNarios will approve your account. You can sign in once they do.'; }
+    } catch (x) { je.style.color = ''; je.textContent = x.message; }
+    jb.disabled = false; jb.textContent = 'Create account';
   });
   if (!API || /PASTE_YOUR/.test(API)) err.innerHTML = 'Setup step left: paste your Apps Script Web App URL into <b>index.html</b> (API_URL).';
 }
@@ -1815,6 +1846,171 @@ VIEWS.menus = async function (_, main) {
     };
   }
   draw();
+};
+
+/* ---------- portal.js ---------- */
+/* Actor portal: My Shoots (call times, food order, paperwork). */
+const isActor = () => !!(S.boot && String(S.boot.user.role).toLowerCase() === 'actor');
+let PDFLIB = null;
+async function loadPdfLib() {
+  if (PDFLIB) return PDFLIB;
+  await new Promise((ok, bad) => { const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js'; sc.onload = ok; sc.onerror = () => bad(new Error('Couldn\'t load the form tools. Check your internet.')); document.head.appendChild(sc); });
+  PDFLIB = window.PDFLib; return PDFLIB;
+}
+function b64ToBytes(b64) { const bin = atob(b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; }
+function bytesToB64(u) { let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(s); }
+const fmt12 = t => { if (!t) return 'TBD'; const [h, m] = t.split(':').map(Number); return ((h % 12) || 12) + ':' + String(m).padStart(2, '0') + (h < 12 ? ' AM' : ' PM'); };
+
+VIEWS.my = async function (_, main) {
+  const h = (await api('actorHome')).home;
+  const first = String(h.name || '').split(/\s+/)[0] || 'there';
+  const pw = h.paperwork;
+  const paperRow = (key, label, done, desc) => `<div style="display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--line)">
+    <div style="flex:1"><b>${label}</b><div class="tiny muted">${desc}</div></div>
+    ${done ? '<span class="pill" style="background:rgba(60,180,90,.15);color:#5fd37f">✓ Done</span>' : ''}
+    <button class="btn ${done ? 'ghost' : ''} small" data-paper="${key}">${done ? 'Fill out again' : 'Fill out now'}</button></div>`;
+  main.innerHTML = header(`Hi ${esc(first)} 👋`, 'Your FUNarios shoots, food order and paperwork, all in one place.') + `
+    <div class="card" style="margin-bottom:14px"><h3>Paperwork</h3>
+      ${paperRow('pay', 'Pay Packet + W-9', pw.pay, 'Your details, direct deposit and W-9, so you can get paid.')}
+      ${paperRow('talent', 'Talent Agreement', pw.talent, 'The agreement for appearing in FUNarios productions.')}
+      <div class="tiny muted" style="margin-top:8px">Your forms go straight to a private FUNarios folder. Your SSN and bank details are never saved in the app.</div></div>
+    ${h.shoots.length ? h.shoots.map(s => shootCard(s)).join('') : `<div class="empty"><b>No shoots yet.</b>When you're on a call sheet, your shoot shows up here.</div>`}`;
+  $$('[data-paper]', main).forEach(b => b.onclick = () => openPaperwork(b.dataset.paper, h.shoots.find(s => s.date >= todayIso()) || h.shoots[h.shoots.length - 1], h));
+  $$('form[data-order]', main).forEach(f => f.onsubmit = async e => {
+    e.preventDefault();
+    const sid = f.dataset.order, items = $$('input:checked', f).map(i => i.value), notes = $('textarea', f).value;
+    const btn = $('button[type=submit]', f); btn.disabled = true; btn.textContent = 'Sending…';
+    try { await api('actorOrder', { shootId: sid, items, notes }); toast('Food order saved ✔', 'ok'); renderRoute({ soft: true }); }
+    catch (x) { btn.disabled = false; btn.textContent = 'Send my order'; fail(x); }
+  });
+};
+
+function shootCard(s) {
+  const dl = s.deadline.split(' ')[0];
+  let food;
+  if (!s.food) food = `<div class="muted small">The food spot for this shoot hasn't been picked yet. Check back soon.</div>`;
+  else if (!s.menu) food = `<div class="muted small">No food is provided at this shoot.</div>`;
+  else if (!s.open) food = s.order ? `<div class="small"><b>Your order from ${esc(s.food)}:</b><br>${s.order.items.map(esc).join('<br>')}${s.order.notes ? `<br><i>Note: ${esc(s.order.notes)}</i>` : ''}</div>` : `<div class="muted small">Ordering from ${esc(s.food)} closed at 9 PM the night before.</div>`;
+  else {
+    const have = new Set(s.order ? s.order.items : []);
+    const cats = {}; s.menu.items.forEach(it => (cats[it.cat] = cats[it.cat] || []).push(it.name));
+    food = `<form data-order="${esc(s.id)}"><div class="small" style="margin-bottom:8px">Food is from <b>${esc(s.food)}</b>. Order by <b>9 PM on ${esc(fmtDate(dl, { dow: true }))}</b>.${s.order ? ' <span style="color:#5fd37f">You already ordered, so you can still change it.</span>' : ''}</div>
+      ${Object.entries(cats).map(([cat, names]) => { const one = /pick 1|^size|^bread|^style/i.test(cat); return `<div style="margin:10px 0 4px" class="tiny muted" >${esc(cat)}</div><div class="ms">${names.map(n => { const v = cat + ': ' + n; return `<label><input type="${one ? 'radio' : 'checkbox'}" name="${esc(s.id + cat)}" value="${esc(v)}" ${have.has(v) ? 'checked' : ''}>${esc(n)}</label>`; }).join('')}</div>`; }).join('')}
+      <div class="field" style="margin-top:12px"><label class="lbl">Notes (allergies, "no onions", etc.)</label><textarea class="in" maxlength="300" style="min-height:60px">${esc(s.order ? s.order.notes : '')}</textarea></div>
+      <button class="btn" type="submit">Send my order</button></form>`;
+  }
+  return `<div class="card" style="margin-bottom:14px">
+    <h3>🎬 ${esc([s.production, s.title].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(' — ') || 'Shoot')}</h3>
+    <div class="kv" style="margin-bottom:12px"><dt>Date</dt><dd><b>${esc(fmtDate(s.date, { dow: true, year: true }))}</b></dd>
+      ${s.character ? `<dt>You play</dt><dd>${esc(s.character)}</dd>` : ''}
+      <dt>Call time</dt><dd>${esc(fmt12(s.call_time))}${s.wrap_time ? ` <span class="muted">· est. wrap ${esc(fmt12(s.wrap_time))}</span>` : ''}</dd>
+      <dt>Location</dt><dd>${esc(s.location || 'TBD')}</dd></dl></div>
+    <div class="section-title" style="margin-top:6px">Food</div>${food}</div>`;
+}
+
+const W9 = 'topmostSubform[0].Page1[0].';
+const PAPER = {
+  pay: { title: 'Pay Packet + W-9', sections: [
+    ['Your info', [['name', 'Full legal name', 'person'], ['address', 'Mailing address'], ['cell_phone', 'Cell phone'], ['home_phone', 'Home phone (optional)', '', 1], ['email', 'Email', 'email'], ['sag_ein', 'SAG # or EIN (if you have one)', '', 1], ['nonunion_last4', 'Non-union? Last 4 of your SSN', '', 1, 4], ['loan_out_company', 'Loan-out company (optional)', '', 1], ['loan_out_id', 'Loan-out ID # (optional)', '', 1]]],
+    ['Agent / manager (optional)', [['agent', 'Agent', '', 1], ['agent_company', 'Agent company', '', 1], ['agent_phone', 'Agent phone', '', 1], ['agent_email', 'Agent email', '', 1], ['manager', 'Manager', '', 1], ['manager_company', 'Manager company', '', 1], ['manager_phone', 'Manager phone', '', 1], ['manager_email', 'Manager email', '', 1]]],
+    ['Direct deposit', [['bank_name', 'Bank name'], ['account_number', 'Account #'], ['routing_number', 'Routing #', '', 0, 9]]],
+    ['W-9', [[W9 + 'f1_01[0]', 'Name (as shown on your tax return)', 'person'], [W9 + 'f1_02[0]', 'Business name (if different)', '', 1], [W9 + 'Address_ReadOrder[0].f1_07[0]', 'Address (number, street, apt.)'], [W9 + 'Address_ReadOrder[0].f1_08[0]', 'City, state and ZIP'],
+      ['ssn', 'Social Security number (9 digits)', '', 1, 11], ['ein', 'Or Employer ID number (EIN, 9 digits)', '', 1, 10]]]],
+    prefill: (s, me) => ({ print_name: me.person, start_date: s ? s.date : '', role_number: s ? s.character : '' }),
+    sigFields: ['signature'] },
+  talent: { title: 'Talent Agreement', sections: [
+    ['Performer & project', [['performer_name', 'Performer name', 'person'], ['imdb_name', 'IMDb name (if any)', '', 1], ['address', 'Address'], ['email', 'Email', 'email'], ['cell_phone', 'Cell phone'], ['instagram', 'Instagram handle', '', 1]]]],
+    prefill: (s, me) => ({ performer_print_name: me.person, agreement_date: todayIso(), performer_sign_date: todayIso(), production: s ? [s.production, s.title].filter(Boolean).join(' — ') : '', role_character: s ? s.character : '', shoot_dates: s ? s.date : '' }),
+    sigFields: ['performer_signature'] }
+};
+
+async function openPaperwork(kind, shoot, me) {
+  const P = PAPER[kind];
+  const body = document.createElement('div');
+  body.innerHTML = P.sections.map(([title, fields]) => `<div class="section-title" style="margin-top:6px">${esc(title)}</div><div class="form-grid">${fields.map(([k, l, pre, opt, max]) =>
+    `<div class="field"><label class="lbl">${esc(l)}${opt ? '' : ' *'}</label><input class="in" data-f="${esc(k)}" ${max ? `maxlength="${max}"` : ''} ${opt ? '' : 'required'} value="${esc(pre === 'person' ? (me.person || me.name || '') : '')}" ${/ssn|ein|account|routing|last4/.test(k) ? 'autocomplete="off" inputmode="numeric"' : ''}></div>`).join('')}</div>`).join('') +
+    (kind === 'pay' ? `<div class="field"><label class="lbl">Tax classification (W-9)</label><select class="in" data-f="taxclass"><option value="0">Individual / sole proprietor / single-member LLC</option><option value="1">C corporation</option><option value="2">S corporation</option><option value="3">Partnership</option><option value="4">Trust / estate</option><option value="5">LLC</option></select></div>` : '') +
+    (kind === 'talent' ? `<div class="field"><label class="lbl">Add you as a collaborator on our Instagram posts?</label><select class="in" data-f="collab"><option value="yes">Yes, add me</option><option value="no">No, please don't</option></select></div><div class="tiny muted">Under 18? Don't sign here. Tell FUNarios so a parent or guardian can sign.</div>` : '') +
+    `<div class="section-title">Sign</div><div class="field"><label class="lbl">Type your full name to sign *</label><input class="in" data-f="sig" required value="${esc(me.person || '')}"></div>
+    <label class="tiny" style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" data-f="agree"> I've read the form and agree that typing my name above is my electronic signature.</label>
+    <div class="err" id="pwErr" style="margin-top:10px"></div>`;
+  const el = modal({ title: esc(P.title), body, cls: 'wide', footer: `<button class="btn ghost" data-x>Cancel</button><button class="btn" data-go>Sign &amp; submit</button>` });
+  el.querySelector('[data-x]').onclick = () => closeTop();
+  el.querySelector('[data-go]').onclick = async () => {
+    const v = {}; $$('[data-f]', el).forEach(i => v[i.dataset.f] = i.type === 'checkbox' ? i.checked : i.value.trim());
+    const err = $('#pwErr', el); err.textContent = '';
+    const miss = $$('[data-f][required]', el).filter(i => !i.value.trim());
+    if (miss.length) { err.textContent = 'Fill in: ' + miss.map(i => i.closest('.field').querySelector('.lbl').textContent.replace(' *', '')).join(', '); return; }
+    if (!v.agree) { err.textContent = 'Tick the box to sign.'; return; }
+    const digits = x => String(x || '').replace(/\D/g, '');
+    if (kind === 'pay') {
+      if (!digits(v.ssn) && !digits(v.ein)) { err.textContent = 'Add your SSN or EIN for the W-9.'; return; }
+      if (digits(v.ssn) && digits(v.ssn).length !== 9) { err.textContent = 'SSN should be 9 digits.'; return; }
+      if (digits(v.ein) && digits(v.ein).length !== 9) { err.textContent = 'EIN should be 9 digits.'; return; }
+      if (digits(v.routing_number).length !== 9) { err.textContent = 'Routing number should be 9 digits.'; return; }
+    }
+    const btn = el.querySelector('[data-go]'); btn.disabled = true; btn.textContent = 'Preparing…';
+    try {
+      const lib = await loadPdfLib();
+      const blank = (await api('actorFormBlank', { form: kind })).blank;
+      const pdf = await lib.PDFDocument.load(b64ToBytes(blank.b64));
+      const form = pdf.getForm();
+      const set = (name, val) => { try { form.getTextField(name).setText(String(val || '')); } catch (e) {} };
+      const vals = Object.assign({}, P.prefill(shoot, me), v);
+      Object.entries(vals).forEach(([k, val]) => { if (!['ssn', 'ein', 'sig', 'agree', 'taxclass', 'collab'].includes(k)) set(k, val); });
+      P.sigFields.forEach(k => set(k, v.sig + ' (signed electronically ' + todayIso() + ')'));
+      if (kind === 'pay') {
+        const s = digits(v.ssn), e = digits(v.ein);
+        if (s) { set(W9 + 'f1_11[0]', s.slice(0, 3)); set(W9 + 'f1_12[0]', s.slice(3, 5)); set(W9 + 'f1_13[0]', s.slice(5)); }
+        else { set(W9 + 'f1_14[0]', e.slice(0, 2)); set(W9 + 'f1_15[0]', e.slice(2)); }
+        try { form.getCheckBox(W9 + 'Boxes3a-b_ReadOrder[0].c1_1[' + (v.taxclass || 0) + ']').check(); } catch (x) {}
+        set('print_name', v.sig);
+        // W-9 has no signature box: write it on the "Sign Here" line of the W-9 page.
+        const font = await pdf.embedFont(lib.StandardFonts.HelveticaOblique);
+        const pages = pdf.getPages(), wpage = pages[2];
+        if (wpage) { wpage.drawText(v.sig + ' (e-signed)', { x: 112, y: 197, size: 10, font }); wpage.drawText(todayIso(), { x: 408, y: 197, size: 10, font }); }
+      } else {
+        try { form.getCheckBox(v.collab === 'no' ? 'collab_no' : 'collab_yes').check(); } catch (x) {}
+      }
+      form.flatten();
+      btn.textContent = 'Sending…';
+      const out = await pdf.save();
+      await api('actorFormSubmit', { form: kind, b64: bytesToB64(out), shootId: shoot ? shoot.id : '' });
+      closeTop(); toast(P.title + ' submitted ✔', 'ok'); renderRoute({ soft: true });
+    } catch (x) { btn.disabled = false; btn.textContent = 'Sign & submit'; err.textContent = x.message; }
+  };
+}
+
+/* ---------- analytics.js ---------- */
+VIEWS.analytics = async function (_, main) {
+  const a = (await api('analytics')).analytics;
+  if (!a) { main.innerHTML = header('Analytics') + '<div class="empty"><b>No analytics yet.</b></div>'; return; }
+  const n = x => Number(x || 0).toLocaleString();
+  const er = (i, v) => v ? (i / v * 100).toFixed(1) + '%' : '—';
+  const tv = a.networks.reduce((t, x) => t + x.views, 0), ti = a.networks.reduce((t, x) => t + x.inter, 0), tp = a.networks.reduce((t, x) => t + x.posts, 0);
+  const stat = (l, v, sub) => `<div class="stat"><div class="tiny muted" style="text-transform:uppercase;letter-spacing:1px">${l}</div><div style="font-size:26px;font-weight:800;margin:4px 0">${v}</div><div class="tiny muted">${sub || ''}</div></div>`;
+  main.innerHTML = header('Analytics', `FUNarios on Instagram, TikTok, YouTube and Facebook, from Metricool. Posts: ${esc(a.range)}. Updated ${esc(a.updated)}.`) + `
+    <div class="grid g4 keep2" style="margin-bottom:14px">
+      ${stat('Views', n(tv), tp + ' posts')}${stat('Interactions', n(ti), 'likes, comments, shares, saves')}
+      ${stat('Instagram followers', n(a.followers.igNow), '+' + n(a.followers.igGain) + ' in 30 days')}${stat('YouTube subscribers', '~' + n(a.followers.yt), 'rounded by YouTube')}</div>
+    <div class="grid g2" style="margin-bottom:14px">
+      <div class="card"><h3>Instagram followers · last 30 days</h3><canvas id="anFol" height="200"></canvas></div>
+      <div class="card"><h3>Views by platform · ${esc(a.range)}</h3><canvas id="anNet" height="200"></canvas></div></div>
+    <div class="grid g2" style="margin-bottom:14px">
+      <div class="card"><h3>By platform</h3><div class="table-wrap"><table class="tbl"><thead><tr><th>Platform</th><th>Posts</th><th>Views</th><th>Interactions</th><th>Eng. rate</th></tr></thead><tbody>
+        ${a.networks.map(x => `<tr style="cursor:default"><td><b>${esc(x.n)}</b></td><td class="mono">${x.posts}</td><td class="mono">${n(x.views)}</td><td class="mono">${n(x.inter)}</td><td class="mono">${er(x.inter, x.views)}</td></tr>`).join('')}</tbody></table></div></div>
+      <div class="card"><h3>Series vs one-offs</h3><div class="table-wrap"><table class="tbl"><thead><tr><th></th><th>Posts</th><th>Views</th><th>Avg views / post</th><th>Eng. rate</th></tr></thead><tbody>
+        ${a.series.map(x => `<tr style="cursor:default"><td><b>${esc(x.n)}</b><div class="tiny muted">${esc(x.where || '')}</div></td><td class="mono">${x.posts}</td><td class="mono">${n(x.views)}</td><td class="mono">${n(Math.round(x.views / x.posts))}</td><td class="mono">${er(x.inter, x.views)}</td></tr>`).join('')}</tbody></table></div>
+        <div class="tiny muted" style="margin-top:8px">${esc(a.seriesNote || '')}</div></div></div>
+    <div class="card"><h3>Top posts · ${esc(a.range)}</h3><div class="table-wrap"><table class="tbl"><thead><tr><th>#</th><th>Post</th><th>Platform</th><th>Date</th><th>Views</th><th>Interactions</th></tr></thead><tbody>
+      ${a.top.map((p, i) => `<tr style="cursor:default"><td class="mono">${i + 1}</td><td><a href="${esc(p.link)}" target="_blank" rel="noopener">${esc(p.t)}</a><div class="tiny muted">${esc(p.show || '')}</div></td><td>${esc(p.net)}</td><td class="nowrap">${esc(fmtDate(p.d))}</td><td class="mono">${n(p.v)}</td><td class="mono">${n(p.i)}</td></tr>`).join('')}</tbody></table></div></div>`;
+  const css = getComputedStyle(document.documentElement), txt = css.getPropertyValue('--muted') || '#999', grid = 'rgba(128,128,128,.15)';
+  if (window.Chart) {
+    new Chart($('#anFol'), { type: 'line', data: { labels: a.followers.ig.map(x => fmtDate(x[0])), datasets: [{ data: a.followers.ig.map(x => x[1]), borderColor: '#d4a84b', backgroundColor: 'rgba(212,168,75,.15)', fill: true, tension: .3, pointRadius: 0 }] },
+      options: { plugins: { legend: { display: false } }, scales: { x: { ticks: { color: txt, maxTicksLimit: 6 }, grid: { color: grid } }, y: { ticks: { color: txt }, grid: { color: grid } } } } });
+    new Chart($('#anNet'), { type: 'bar', data: { labels: a.networks.map(x => x.n), datasets: [{ label: 'Views', data: a.networks.map(x => x.views), backgroundColor: ['#e5322d', '#d4a84b', '#c9c9c9', '#7a7a7a'] }] },
+      options: { plugins: { legend: { display: false } }, scales: { x: { ticks: { color: txt }, grid: { display: false } }, y: { ticks: { color: txt }, grid: { color: grid } } } } });
+  }
 };
 
 /* ---------- home.js ---------- */
