@@ -1007,7 +1007,7 @@ function buildNav() {
   const mods = S.boot.modules.filter(m => !m.hidden);
   const groups = {};
   mods.forEach(m => { (groups[m.group] = groups[m.group] || []).push(m); });
-  let html = `<div class="nav-group"><button class="nav-item" data-route="home">${icon('home')}Home</button>${can('shoots', 'edit') && can('attendance', 'edit') ? `<button class="nav-item" data-route="callsheet" data-href="#/callsheet">${icon('clapper')}<span>Upload Call Sheet</span></button>` : ''}</div>`;
+  let html = `<div class="nav-group"><button class="nav-item" data-route="home">${icon('home')}Home</button>${can('shoots', 'edit') && can('attendance', 'edit') ? `<button class="nav-item" data-route="callsheet" data-href="#/callsheet">${icon('clapper')}<span>Upload Call Sheet</span></button>` : ''}${can('attendance', 'view') ? `<button class="nav-item" data-route="credits" data-href="#/credits">${icon('star')}<span>Cast Credits</span></button>` : ''}${S.boot.isAdmin ? `<button class="nav-item" data-route="menus" data-href="#/menus">${icon('box')}<span>Restaurants &amp; Menus</span></button>` : ''}</div>`;
   NAV_ORDER.concat(Object.keys(groups).filter(g => !NAV_ORDER.includes(g))).forEach(g => {
     if (!groups[g]) return;
     html += `<div class="nav-group"><h6>${esc(g)}</h6>` + groups[g].map(m =>
@@ -1548,6 +1548,15 @@ const CS = (() => {
    Save, then the shoot email opens ready to send.
    ===================================================================== */
 const CS_FOODS = ['CAVA', 'Chipotle', "Jersey Mike's", "Willy's Mexicana Grill"];
+function foodMenus() {
+  try { const m = JSON.parse((S.boot && S.boot.settings.food_menus) || '[]'); if (Array.isArray(m) && m.length) return m; } catch (e) {}
+  return CS_FOODS.map(name => ({ name, items: [] }));
+}
+// Names in People & Rates that look like the same person (same first name, or one name inside the other).
+function lookalikes(name, knownList) {
+  const n = name.toLowerCase().trim(), first = n.split(/\s+/)[0];
+  return knownList.filter(k => { const kl = k.toLowerCase(); return kl !== n && (kl.split(/\s+/)[0] === first || kl.startsWith(n + ' ') || n.startsWith(kl + ' ')); });
+}
 let PDFJS = null;
 async function loadPdfJs() {
   if (PDFJS) return PDFJS;
@@ -1588,7 +1597,8 @@ VIEWS.callsheet = async function (_, main) {
   const [talent, people, shoots] = await Promise.all([rows('talent').catch(() => []), rows('people').catch(() => []), rows('shoots').catch(() => [])]);
   const emailOf = {};
   people.concat(talent).forEach(r => { const n = String(r.name || r.full_name || '').trim().toLowerCase(); if (n && r.email && !emailOf[n]) emailOf[n] = r.email; });
-  const known = new Set((S.boot.lookups.people || []).map(p => p.name.toLowerCase()));
+  const knownList = (S.boot.lookups.people || []).map(p => p.name);
+  const known = new Set(knownList.map(n => n.toLowerCase()));
   const roles = (fieldOf('attendance', 'role') || {}).o || ['Lead Actor', 'Supporting Actor', 'Small Role/Extra', 'Camera man', 'Audio', 'Director', 'Needs Role'];
   const roleSel = (v, attr) => `<select class="in" ${attr} style="padding:6px 8px">${roles.map(r => `<option ${r === v ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select>`;
 
@@ -1620,11 +1630,17 @@ VIEWS.callsheet = async function (_, main) {
     } catch (e) { drawUpload(); $('#csErr', main).textContent = 'Couldn\'t read that PDF: ' + e.message; }
   }
 
+  function nameCell(p) {
+    const isKnown = known.has(p.name.toLowerCase());
+    const alike = isKnown ? [] : lookalikes(p.name, knownList);
+    return `<input class="in" data-k="name" value="${esc(p.name)}" style="padding:6px 8px;min-width:140px">` + (isKnown ? '' : alike.length
+      ? `<select class="in" data-same style="padding:4px 6px;margin-top:4px;font-size:12px;border-color:rgba(242,169,59,.6)"><option value="">New person (add to People &amp; Rates)</option>${alike.map(a => `<option value="${esc(a)}">Same person as ${esc(a)}</option>`).join('')}</select>`
+      : '<div class="tiny muted">New: added to People &amp; Rates when you save</div>');
+  }
   function drawReview() {
     const d = st.d;
     const dup = shoots.find(s => s.date === d.date && String(s.title).toLowerCase() === d.title.toLowerCase() && s.status !== 'Cancelled');
     const missing = d.cast.filter(c => !c.email).length;
-    const notPeople = d.cast.concat(d.crew).filter(p => !known.has(p.name.toLowerCase()));
     main.innerHTML = header('Upload Call Sheet', `Read from <b>${esc(st.file.name)}</b>. Check it, fix anything that's off, then save.`,
       `<button class="btn ghost small" id="csAgain">Upload a different file</button>`) + `
       ${d.warnings.map(w => `<div class="banner" style="margin-bottom:10px"><div>${esc(w)}</div></div>`).join('')}
@@ -1637,12 +1653,12 @@ VIEWS.callsheet = async function (_, main) {
           <div class="field"><label class="lbl">Location</label><input class="in" id="sLoc" value="${esc(d.location)}"></div>
           <div class="field"><label class="lbl">Call time</label><input class="in" type="time" id="sCall" value="${esc(d.call_time)}"></div>
           <div class="field"><label class="lbl">Est. wrap</label><input class="in" type="time" id="sWrap" value="${esc(d.wrap_time)}"></div>
-          <div class="field"><label class="lbl">Food that day</label><input class="in" id="sFood" value="${esc(d.food)}" list="dl-food" placeholder="Pick or type a restaurant"><datalist id="dl-food">${CS_FOODS.map(f => `<option value="${esc(f)}">`).join('')}</datalist></div>
+          <div class="field"><label class="lbl">Food from (actors order from this menu)</label><select class="in" id="sFood"><option value="">Pick one…</option>${foodMenus().map(m => `<option ${m.name === d.food ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}<option ${d.food === 'No food this shoot' ? 'selected' : ''}>No food this shoot</option></select></div>
           <div class="field"><label class="lbl">Script (optional, attached to the email)</label><input class="in" type="file" id="sScript" accept=".pdf,application/pdf,.doc,.docx"></div>
         </div></div>
       <div class="card" style="margin-bottom:14px"><h3>Cast <span class="muted small" style="font-weight:500">gets the email + a calendar invite</span></h3>
         <div class="table-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Character</th><th>Scenes</th><th>Pay role</th><th>Email</th><th></th></tr></thead><tbody>
-        ${d.cast.map((c, i) => `<tr style="cursor:default" data-c="${i}"><td><input class="in" data-k="name" value="${esc(c.name)}" style="padding:6px 8px;min-width:140px">${known.has(c.name.toLowerCase()) ? '' : '<div class="tiny" style="color:var(--amber)">Not in People &amp; Rates yet</div>'}</td>
+        ${d.cast.map((c, i) => `<tr style="cursor:default" data-c="${i}"><td>${nameCell(c)}</td>
           <td><input class="in" data-k="character" value="${esc(c.character)}" style="padding:6px 8px;min-width:100px"></td>
           <td class="mono" title="${esc(c.scenesText)}">${c.scenes}</td>
           <td>${roleSel(c.role, 'data-k="role"')}</td>
@@ -1652,12 +1668,11 @@ VIEWS.callsheet = async function (_, main) {
         <div class="tiny muted" style="margin-top:8px">The two with the most scenes are set to Lead, everyone else Supporting. Change any of them here.</div></div>
       <div class="card" style="margin-bottom:14px"><h3>Crew <span class="muted small" style="font-weight:500">added to payroll for the day, no email</span></h3>
         <div class="table-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Department</th><th>Pay role</th><th></th></tr></thead><tbody>
-        ${d.crew.map((c, i) => `<tr style="cursor:default" data-w="${i}"><td><input class="in" data-k="name" value="${esc(c.name)}" style="padding:6px 8px">${known.has(c.name.toLowerCase()) ? '' : '<div class="tiny" style="color:var(--amber)">Not in People &amp; Rates yet</div>'}</td>
+        ${d.crew.map((c, i) => `<tr style="cursor:default" data-w="${i}"><td>${nameCell(c)}</td>
           <td class="muted">${esc(c.dept)}</td><td>${roleSel(c.role || 'Needs Role', 'data-k="role"')}</td>
           <td><button class="btn ghost small" data-del="w${i}" title="Remove">✕</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No crew found on the call sheet.</td></tr>'}
         </tbody></table></div>
         <button class="btn ghost small" id="addCrew" style="margin-top:10px">${icon('plus')}Add crew</button></div>
-      ${notPeople.length ? `<div class="banner" style="margin-bottom:14px"><div><b>${notPeople.length} ${notPeople.length === 1 ? 'person isn\'t' : 'people aren\'t'} in People &amp; Rates:</b> ${notPeople.map(p => esc(p.name)).join(', ')}. They're still added to attendance and paid by their role's rate. Add them in People &amp; Rates if they need W-9 or contract tracking.</div></div>` : ''}
       <div class="err" id="csErr" style="margin-bottom:10px"></div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
         <button class="btn" id="csSave">${icon('check')}Save shoot &amp; open email</button>
@@ -1667,6 +1682,13 @@ VIEWS.callsheet = async function (_, main) {
     $$('[data-c] [data-k]', main).forEach(el => el.onchange = () => { st.d.cast[+el.closest('tr').dataset.c][el.dataset.k] = el.value.trim(); });
     $$('[data-w] [data-k]', main).forEach(el => el.onchange = () => { st.d.crew[+el.closest('tr').dataset.w][el.dataset.k] = el.value.trim(); });
     $$('[data-del]', main).forEach(b => b.onclick = () => { keepShoot(); const k = b.dataset.del; (k[0] === 'c' ? st.d.cast : st.d.crew).splice(+k.slice(1), 1); drawReview(); });
+    $$('[data-same]', main).forEach(sel => sel.onchange = () => {
+      if (!sel.value) return;
+      keepShoot(); const tr = sel.closest('tr');
+      const p = tr.dataset.c !== undefined ? st.d.cast[+tr.dataset.c] : st.d.crew[+tr.dataset.w];
+      p.name = sel.value; if (!p.email && p.character !== undefined) p.email = emailOf[sel.value.toLowerCase()] || '';
+      drawReview();
+    });
     $('#addCrew', main).onclick = () => { keepShoot(); st.d.crew.push({ name: '', dept: 'Crew', role: 'Needs Role' }); drawReview(); };
     $('#csSave', main).onclick = save;
   }
@@ -1680,6 +1702,7 @@ VIEWS.callsheet = async function (_, main) {
     const d = st.d, err = $('#csErr', main);
     err.textContent = '';
     if (!d.date) { err.textContent = 'Add the shoot date.'; return; }
+    if (!d.food) { err.textContent = 'Pick where the food is from (or "No food this shoot").'; $('#sFood', main).focus(); return; }
     const cast = d.cast.filter(c => c.name), crew = d.crew.filter(c => c.name);
     if (!cast.length) { err.textContent = 'There\'s no cast to save.'; return; }
     const bad = cast.filter(c => c.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email));
@@ -1691,10 +1714,11 @@ VIEWS.callsheet = async function (_, main) {
       const script = st.script ? { name: st.script.name, type: st.script.type || 'application/pdf', b64: await fileToB64(st.script) } : null;
       const r = (await api('callSheetSave', {
         shoot: { date: d.date, production: d.production, title: d.title, location: d.location, call_time: d.call_time, wrap_time: d.wrap_time, food: d.food },
-        cast: cast.map(c => ({ name: c.name, character: c.character, role: c.role })), crew: crew.map(c => ({ name: c.name, role: c.role })), pdf, script
+        cast: cast.map(c => ({ name: c.name, character: c.character, role: c.role, email: c.email })), crew: crew.map(c => ({ name: c.name, role: c.role })), pdf, script
       })).result;
       ['shoots', 'attendance', 'payroll'].forEach(k => delete S.cache[k]);
-      toast(`Shoot ${r.existed ? 'updated' : 'saved'} · ${r.added} added to attendance${r.updated ? `, ${r.updated} updated` : ''}`, 'ok');
+      toast(`Shoot ${r.existed ? 'updated' : 'saved'} · ${r.added} added to attendance${r.updated ? `, ${r.updated} updated` : ''}${r.newPeople ? ` · ${r.newPeople} new in People & Rates` : ''}`, 'ok');
+      ['people'].forEach(k => delete S.cache[k]); refreshLookups();
       const emails = {};
       cast.forEach(c => { if (c.email) emails[c.name.toLowerCase()] = c.email; });
       drawDone(r);
@@ -1719,6 +1743,74 @@ VIEWS.callsheet = async function (_, main) {
   }
 
   drawUpload();
+};
+
+/* ---------- credits.js ---------- */
+/* Who's been in what: every one-off / episode each person worked, from attendance. */
+const CREW_ROLES = /^(camera man|audio|director|editor|producer|crew)$/i;
+let CREDITS = { crew: false, q: '', sort: 'most', open: '' };
+VIEWS.credits = async function (_, main) {
+  if (!can('attendance', 'view')) { main.innerHTML = `<div class="empty"><b>You don't have access to this page.</b></div>`; return; }
+  const att = await rows('attendance');
+  const by = {};
+  att.forEach(r => {
+    if (!r.person || r.status === 'No Show') return;
+    if (!CREDITS.crew && CREW_ROLES.test(r.role || '')) return;
+    const k = r.person.trim().toLowerCase();
+    const p = by[k] = by[k] || { name: r.person.trim(), days: 0, titles: {}, last: '' };
+    p.days++;
+    const t = (r.production || 'Untitled').trim();
+    p.titles[t] = p.titles[t] || { date: r.date, roles: new Set() };
+    if (r.date > p.titles[t].date) p.titles[t].date = r.date;
+    if (r.role && !/needs role/i.test(r.role)) p.titles[t].roles.add(r.role);
+    if (r.date > p.last) p.last = r.date;
+  });
+  let list = Object.values(by).map(p => ({ ...p, count: Object.keys(p.titles).length }));
+  if (CREDITS.q) list = list.filter(p => p.name.toLowerCase().includes(CREDITS.q.toLowerCase()));
+  list.sort(CREDITS.sort === 'least' ? (a, b) => a.count - b.count || cmp(b.last, a.last)
+    : CREDITS.sort === 'recent' ? (a, b) => cmp(b.last, a.last) : (a, b) => b.count - a.count || cmp(b.last, a.last));
+  const today = todayIso();
+  const ago = d => { const n = daysBetween(d, today); return n <= 0 ? 'today' : n < 31 ? n + 'd ago' : Math.round(n / 30) + 'mo ago'; };
+  main.innerHTML = header('Cast Credits', 'Every one-off and episode each person has worked, from attendance (no-shows don\'t count). Use it to spread the work around.') + `
+    <div class="toolbar"><input class="in" id="crQ" placeholder="Search a name…" value="${esc(CREDITS.q)}" style="max-width:220px">
+      <div class="chips"><button class="chip ${CREDITS.sort === 'most' ? 'on' : ''}" data-s="most">Most videos</button><button class="chip ${CREDITS.sort === 'least' ? 'on' : ''}" data-s="least">Fewest videos</button><button class="chip ${CREDITS.sort === 'recent' ? 'on' : ''}" data-s="recent">Most recent</button></div>
+      <label class="tiny" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="crCrew" ${CREDITS.crew ? 'checked' : ''}>Include crew</label></div>
+    <div class="table-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Videos</th><th>Shoot days</th><th>Last shoot</th><th>Worked on</th></tr></thead><tbody>
+    ${list.map(p => { const titles = Object.entries(p.titles).sort((a, b) => cmp(b[1].date, a[1].date)); const open = CREDITS.open === p.name;
+      return `<tr data-n="${esc(p.name)}"><td><b>${esc(p.name)}</b></td><td class="mono"><b>${p.count}</b></td><td class="mono">${p.days}</td>
+      <td class="nowrap">${esc(fmtDate(p.last))} <span class="tiny muted">${esc(ago(p.last))}</span></td>
+      <td>${(open ? titles : titles.slice(0, 2)).map(([t, v]) => `<div class="small">${esc(t)} <span class="tiny muted">· ${esc(fmtDate(v.date))}${v.roles.size ? ' · ' + esc([...v.roles].join(', ')) : ''}</span></div>`).join('')}
+      ${titles.length > 2 ? `<div class="tiny" style="color:var(--gold,#d4a84b);cursor:pointer">${open ? 'Show less' : '+ ' + (titles.length - 2) + ' more'}</div>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="5" class="muted">No one yet.</td></tr>'}
+    </tbody></table></div>`;
+  const q = $('#crQ', main); q.oninput = () => { CREDITS.q = q.value; clearTimeout(q._t); q._t = setTimeout(() => renderRoute({ soft: true }).then(() => { const n = $('#crQ'); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }), 250); };
+  $$('[data-s]', main).forEach(b => b.onclick = () => { CREDITS.sort = b.dataset.s; renderRoute({ soft: true }); });
+  $('#crCrew', main).onchange = e => { CREDITS.crew = e.target.checked; renderRoute({ soft: true }); };
+  $$('tr[data-n]', main).forEach(tr => tr.onclick = () => { CREDITS.open = CREDITS.open === tr.dataset.n ? '' : tr.dataset.n; renderRoute({ soft: true }); });
+};
+
+/* ---------- menus.js ---------- */
+/* Restaurants & menus for shoot-day food. Actors will order from these in the actor portal. */
+VIEWS.menus = async function (_, main) {
+  if (!S.boot.isAdmin) { main.innerHTML = `<div class="empty"><b>Only admins can edit menus.</b></div>`; return; }
+  let menus = JSON.parse(JSON.stringify(foodMenus()));
+  const toText = m => { const by = {}; (m.items || []).forEach(it => { (by[it.cat || 'Menu'] = by[it.cat || 'Menu'] || []).push(it.name); }); return Object.entries(by).map(([c, xs]) => c + ':\n' + xs.map(x => '- ' + x).join('\n')).join('\n\n'); };
+  const fromText = t => { const items = []; let cat = 'Menu'; String(t).split('\n').forEach(line => { const l = line.trim(); if (!l) return; if (/:$/.test(l) && !/^-/.test(l)) { cat = l.slice(0, -1).trim(); return; } items.push({ cat, name: l.replace(/^[-•*]\s*/, '') }); }); return items; };
+  function draw() {
+    main.innerHTML = header('Restaurants & Menus', 'Where shoot-day food comes from. Pick the restaurant when you upload a call sheet; actors will order from that menu (no prices) until 9 PM the night before.',
+      `<button class="btn ghost small" id="mAdd">${icon('plus')}Add restaurant</button><button class="btn" id="mSave">${icon('check')}Save menus</button>`) + `
+      <div class="hint" style="margin-bottom:12px">One item per line. A line ending in a colon starts a section (e.g. <code>Bowls:</code>).</div>
+      <div class="grid g2">${menus.map((m, i) => `<div class="card" data-i="${i}"><div style="display:flex;gap:8px;margin-bottom:10px"><input class="in" data-name value="${esc(m.name)}" style="font-weight:700"><button class="btn ghost small" data-del title="Remove">✕</button></div>
+        <textarea class="in" data-items style="min-height:260px;font-size:13px">${esc(toText(m))}</textarea><div class="tiny muted" style="margin-top:6px">${(m.items || []).length} items</div></div>`).join('')}</div>`;
+    const grab = () => { menus = $$('[data-i]', main).map(c => ({ name: $('[data-name]', c).value.trim(), items: fromText($('[data-items]', c).value) })).filter(m => m.name); };
+    $('#mAdd', main).onclick = () => { grab(); menus.push({ name: 'New restaurant', items: [] }); draw(); };
+    $$('[data-del]', main).forEach(b => b.onclick = async () => { if (!(await confirmBox('Remove this restaurant and its menu?', { ok: 'Remove', danger: true }))) return; grab(); menus.splice(+b.closest('[data-i]').dataset.i, 1); draw(); });
+    $('#mSave', main).onclick = async () => {
+      grab(); const btn = $('#mSave', main); btn.disabled = true;
+      try { const v = JSON.stringify(menus); await api('adminSetSetting', { key: 'food_menus', value: v }); S.boot.settings.food_menus = v; toast('Menus saved', 'ok'); draw(); }
+      catch (e) { btn.disabled = false; fail(e); }
+    };
+  }
+  draw();
 };
 
 /* ---------- home.js ---------- */
