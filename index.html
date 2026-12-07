@@ -392,6 +392,73 @@ table.tbl{width:100%;border-collapse:collapse;font-size:14px}
 :root[data-theme="light"] .seg button.on.partial{color:#111}
 .theme-btn{width:100%;margin-top:8px}
 
+/* ===================================================================
+   Design refresh, Dec 7 2026: "Call Sheet". Warm production-office
+   blacks, gold for focus/selection, red kept for the one main action.
+   Everything below only overrides the styles above; delete this block
+   to go back to the previous look.
+   =================================================================== */
+:root{
+  --bg:#0b0a09; --bg2:#121110; --panel:#171614; --panel2:#1f1d1a; --panel3:#292622;
+  --line:#2b2824; --line2:#3d3933;
+  --text:#f4f1ea; --muted:#a8a296; --dim:#7a7469;
+  --gold:#d6a943; --gold2:#e8c36a; --gold-soft:rgba(214,169,67,.14);
+  --blue2:#e8c36a;
+  --radius:12px; --radius-s:9px;
+  --shadow:0 12px 40px rgba(0,0,0,.5);
+}
+:root[data-theme="light"]{ --gold:#9a6d12; --gold2:#8a600c; --gold-soft:rgba(154,109,18,.12); --blue2:#8a600c;
+  --bg:#f5f2ec; --bg2:#ede9e1; --panel:#fffdf9; --panel2:#f7f3ec; --panel3:#ece6db; --line:#e3ddd2; --line2:#d2cbbd; --text:#17140f; --muted:#5f584c; --dim:#8b8476; }
+a{color:var(--gold2)}
+::selection{background:var(--gold);color:#111}
+/* sign-in */
+#login{background:radial-gradient(900px 480px at 50% -10%,rgba(214,169,67,.10),transparent 70%),var(--bg)}
+.login-card{border-radius:16px;border-top:2px solid var(--gold);box-shadow:0 24px 60px rgba(0,0,0,.55)}
+.login-card h1{font-size:32px;letter-spacing:.2px}
+.login-card p{line-height:1.5}
+/* inputs: gold focus instead of blue */
+input.in:focus,select.in:focus,textarea.in:focus{border-color:var(--gold);box-shadow:0 0 0 3px var(--gold-soft)}
+input.in,select.in,textarea.in{transition:border-color .15s, box-shadow .15s}
+label.lbl{letter-spacing:.8px;color:var(--dim)}
+/* buttons */
+.btn{box-shadow:0 1px 0 rgba(255,255,255,.08) inset,0 6px 16px rgba(229,50,45,.18)}
+.btn.ghost,.btn.soft,.btn.danger,.btn.blue,.btn.green{box-shadow:none}
+.btn.ghost:hover{border-color:var(--gold);color:var(--gold2);background:transparent}
+/* side menu */
+aside#side{background:linear-gradient(180deg,#121110,#0d0c0b)}
+:root[data-theme="light"] aside#side{background:var(--bg2)}
+.side-brand{border-bottom:1px solid var(--line);margin-bottom:6px}
+.nav-group h6{color:var(--gold);opacity:.85;letter-spacing:1.4px}
+.nav-item{transition:background .12s,color .12s}
+.nav-item.active{background:var(--gold-soft);color:var(--text);box-shadow:none}
+.nav-item.active svg{color:var(--gold2)}
+/* page header */
+.topbar{padding-bottom:14px;border-bottom:1px solid var(--line);margin-bottom:22px}
+.topbar h1{font-size:28px}
+/* cards & stats: no side bars, numbers in the display face */
+.card,.stat,.table-wrap,.cal,.mcard{box-shadow:0 1px 0 rgba(255,255,255,.03) inset}
+.stat::before{display:none}
+.stat .n{font-family:var(--display);font-weight:400;letter-spacing:.3px}
+.stat.red .n{color:var(--red2)} .stat.green .n{color:var(--green2)} .stat.amber .n{color:var(--gold2)}
+.stat.link:hover,.mcard:hover,.tk:hover{border-color:var(--gold)}
+/* tables */
+.tbl th{background:var(--panel2);color:var(--dim)}
+.tbl th.sorted{color:var(--gold2)}
+.tbl tbody tr:hover{background:rgba(214,169,67,.06)}
+.tbl tr.sel{background:var(--gold-soft)}
+.tbl tfoot td{background:var(--panel2);color:var(--gold2)}
+/* tabs, chips, pills */
+.tabs button.on{border-bottom-color:var(--gold);color:var(--text)}
+.chip.on{background:var(--gold);border-color:var(--gold);color:#16120a}
+.pill.blue{background:var(--gold-soft);color:var(--gold2)}
+/* loading bar: one gold line */
+.netbar{background:var(--gold)}
+/* tasks: overdue as a top rule, not a side bar */
+.tk.overdue{border-left:1px solid var(--line);border-top:2px solid var(--red)}
+.tcard.sel{border-color:var(--gold);box-shadow:0 0 0 2px var(--gold)}
+.tcard.sel .ck{background:var(--gold);border-color:var(--gold);color:#111}
+.cal-day.today .d{background:var(--gold);color:#16120a}
+.empty{background:rgba(255,255,255,.01)}
 </style>
 </head>
 <body>
@@ -407,7 +474,7 @@ table.tbl{width:100%;border-collapse:collapse;font-size:14px}
     <div class="field"><label class="lbl" for="lp">Password</label><div class="pw-wrap"><input class="in" id="lp" type="password" autocomplete="current-password" required><button type="button" id="pwToggle">Show</button></div></div>
     <button class="btn" id="loginBtn" type="submit">Sign in</button>
     <div class="err" id="loginErr" style="margin-top:12px;min-height:20px"></div>
-    <div class="tiny dim" style="margin-top:6px">Forgot your password? Ask your admin to reset it.</div>
+    <div class="tiny" style="margin-top:6px"><a href="#/" id="toReset">Forgot password?</a></div>
     <div class="tiny" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">Actor on a FUNarios call sheet? <a href="#/join" id="toJoin">Create your account</a></div>
   </form>
   <form class="login-card hidden" id="joinForm" autocomplete="on">
@@ -420,6 +487,20 @@ table.tbl{width:100%;border-collapse:collapse;font-size:14px}
     <button class="btn" id="joinBtn" type="submit">Create account</button>
     <div class="err" id="joinErr" style="margin-top:12px;min-height:20px"></div>
     <div class="tiny" style="margin-top:6px"><a href="#/" id="toLogin">Already have an account? Sign in</a></div>
+  </form>
+  <form class="login-card hidden" id="resetForm" autocomplete="on">
+    <img src="logo.png" alt="" width="64" height="64" style="display:block">
+    <h1 class="brand-font">Reset password</h1>
+    <p id="rIntro">Enter the email on your login. We'll email you a 6-digit code.</p>
+    <div class="field"><label class="lbl" for="re">Email</label><input class="in" id="re" type="email" autocomplete="email" required></div>
+    <div id="rStep2" class="hidden">
+      <div class="field"><label class="lbl" for="rc">6-digit code</label><input class="in" id="rc" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}"></div>
+      <div class="field"><label class="lbl" for="rp">New password (8+ characters)</label><input class="in" id="rp" type="password" autocomplete="new-password" minlength="8"></div>
+    </div>
+    <button class="btn" id="resetBtn" type="submit">Send code</button>
+    <div class="err" id="resetErr" style="margin-top:12px;min-height:20px"></div>
+    <div class="tiny" style="margin-top:6px"><a href="#/" id="resendCode" class="hidden">Send a new code</a></div>
+    <div class="tiny" style="margin-top:6px"><a href="#/" id="resetToLogin">Back to sign in</a></div>
   </form>
 </section>
 
@@ -1109,9 +1190,42 @@ function initLogin() {
     } catch (x) { err.textContent = x.message; }
     btn.disabled = false; btn.textContent = 'Sign in';
   });
-  const showJoin = on => { $('#joinForm').classList.toggle('hidden', !on); form.classList.toggle('hidden', on); };
+  const showCard = id => ['loginForm', 'joinForm', 'resetForm'].forEach(k => $('#' + k).classList.toggle('hidden', k !== id));
+  const showJoin = on => showCard(on ? 'joinForm' : 'loginForm');
   $('#toJoin').onclick = e => { e.preventDefault(); showJoin(true); };
   $('#toLogin').onclick = e => { e.preventDefault(); showJoin(false); };
+  // ---- Forgot password: step 1 sends a code, step 2 sets the new password ----
+  let rStep = 1;
+  const rBtn = $('#resetBtn'), rErr = $('#resetErr');
+  const rMode = n => {
+    rStep = n; $('#rStep2').classList.toggle('hidden', n !== 2); $('#resendCode').classList.toggle('hidden', n !== 2);
+    $('#re').readOnly = n === 2; $('#rc').required = $('#rp').required = n === 2;
+    rBtn.textContent = n === 1 ? 'Send code' : 'Set new password';
+  };
+  $('#toReset').onclick = e => { e.preventDefault(); rErr.textContent = ''; rErr.style.color = ''; $('#re').value = $('#lu').value.includes('@') ? $('#lu').value.trim() : ''; rMode(1); showCard('resetForm'); };
+  $('#resetToLogin').onclick = e => { e.preventDefault(); showCard('loginForm'); };
+  $('#resendCode').onclick = e => { e.preventDefault(); $('#rc').value = ''; rMode(1); rErr.textContent = ''; };
+  $('#resetForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    rBtn.disabled = true; rErr.style.color = ''; rErr.textContent = '';
+    const email = $('#re').value.trim();
+    try {
+      if (rStep === 1) {
+        rBtn.textContent = 'Sending…';
+        const out = await api('forgotPassword', { email });
+        rErr.style.color = 'var(--text)'; rErr.textContent = out.message; rMode(2); $('#rc').focus();
+      } else {
+        rBtn.textContent = 'Saving…';
+        const pass = $('#rp').value;
+        const out = await api('resetPassword', { email, code: $('#rc').value.trim(), password: pass });
+        rBtn.textContent = 'Signing in…';
+        $('#rp').value = ''; $('#rc').value = '';
+        if (LIVE.on) { await liveSignIn(out.login, pass); await boot(); }
+        else { $('#lu').value = out.login; showCard('loginForm'); }
+      }
+    } catch (x) { rErr.textContent = x.message; if (rStep === 1) rBtn.textContent = 'Send code'; }
+    rBtn.disabled = false; if (rStep === 2 && rBtn.textContent !== 'Set new password') rBtn.textContent = 'Set new password';
+  });
   if (/^#\/join/.test(location.hash)) showJoin(true);
   $('#joinForm').addEventListener('submit', async e => {
     e.preventDefault();
