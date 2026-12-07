@@ -1753,9 +1753,13 @@ VIEWS.credits = async function (_, main) {
   if (!can('attendance', 'view')) { main.innerHTML = `<div class="empty"><b>You don't have access to this page.</b></div>`; return; }
   const att = await rows('attendance');
   const by = {};
+  // Someone who has only ever had crew roles (camera, audio, director) counts as crew, even on days marked "Needs Role".
+  const roleKinds = {};
+  att.forEach(r => { if (!r.person || /needs role/i.test(r.role || '')) return; const k = r.person.trim().toLowerCase(); roleKinds[k] = roleKinds[k] || { crew: 0, cast: 0 }; roleKinds[k][CREW_ROLES.test(r.role || '') ? 'crew' : 'cast']++; });
+  const isCrewPerson = n => { const x = roleKinds[n.trim().toLowerCase()]; return !!x && x.crew > 0 && x.cast === 0; };
   att.forEach(r => {
     if (!r.person || r.status === 'No Show') return;
-    if (!CREDITS.crew && CREW_ROLES.test(r.role || '')) return;
+    if (!CREDITS.crew && (CREW_ROLES.test(r.role || '') || isCrewPerson(r.person))) return;
     const k = r.person.trim().toLowerCase();
     const p = by[k] = by[k] || { name: r.person.trim(), days: 0, titles: {}, last: '' };
     p.days++;
