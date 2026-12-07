@@ -1007,7 +1007,7 @@ function buildNav() {
   const mods = S.boot.modules.filter(m => !m.hidden);
   const groups = {};
   mods.forEach(m => { (groups[m.group] = groups[m.group] || []).push(m); });
-  let html = `<div class="nav-group"><button class="nav-item" data-route="home">${icon('home')}Home</button></div>`;
+  let html = `<div class="nav-group"><button class="nav-item" data-route="home">${icon('home')}Home</button>${can('shoots', 'edit') && can('attendance', 'edit') ? `<button class="nav-item" data-route="callsheet" data-href="#/callsheet">${icon('clapper')}<span>Upload Call Sheet</span></button>` : ''}</div>`;
   NAV_ORDER.concat(Object.keys(groups).filter(g => !NAV_ORDER.includes(g))).forEach(g => {
     if (!groups[g]) return;
     html += `<div class="nav-group"><h6>${esc(g)}</h6>` + groups[g].map(m =>
@@ -1402,6 +1402,325 @@ async function refreshLookups() {
 }
 
 
+/* ---------- call sheet reader (shared by the page and the tests) ---------- */
+const CS = (() => {
+  const DEPT_ROLE = { CAMERA: 'Camera man', 'CAMERA OPERATOR': 'Camera man', DP: 'Camera man', CINEMATOGRAPHER: 'Camera man', SOUND: 'Audio', AUDIO: 'Audio', DIRECTOR: 'Director' };
+
+  // items: [{str, x, y, h, page}] with y growing downward. Returns lines: [{y, page, items:[...] , text}]
+  function toLines(items) {
+    const sorted = items.filter(i => i.str && i.str.trim()).sort((a, b) => a.page - b.page || a.y - b.y || a.x - b.x);
+    const lines = [];
+    sorted.forEach(it => {
+      const last = lines[lines.length - 1];
+      if (last && last.page === it.page && Math.abs(last.y - it.y) <= Math.max(2, it.h * 0.35)) last.items.push(it);
+      else lines.push({ y: it.y, page: it.page, items: [it] });
+    });
+    lines.forEach(l => { l.items.sort((a, b) => a.x - b.x); l.text = l.items.map(i => i.str).join(' ').replace(/\s+/g, ' ').trim(); });
+    return lines;
+  }
+
+  function time24(s) {
+    const m = String(s || '').toLowerCase().replace(/\s+/g, '').match(/(\d{1,2})(?::(\d{2}))?(am|pm|a|p)/);
+    if (!m) return '';
+    let h = +m[1]; const mi = +(m[2] || 0); const pm = m[3][0] === 'p';
+    if (h === 12) h = pm ? 12 : 0; else if (pm) h += 12;
+    return String(h).padStart(2, '0') + ':' + String(mi).padStart(2, '0');
+  }
+
+  const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+  function isoFromWords(s) {
+    const m = String(s).match(/([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})/);
+    if (m) { const mo = MONTHS.indexOf(m[1].toLowerCase()); if (mo >= 0) return `${m[3]}-${String(mo + 1).padStart(2, '0')}-${String(+m[2]).padStart(2, '0')}`; }
+    const n = String(s).match(/(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})/);
+    if (n) { const y = n[3].length === 2 ? '20' + n[3] : n[3]; return `${y}-${String(+n[1]).padStart(2, '0')}-${String(+n[2]).padStart(2, '0')}`; }
+    return '';
+  }
+
+  // Items under a label, in that label's column, on the next few lines.
+  function underLabel(lines, label, nextLabels, maxLines = 1) {
+    const li = lines.findIndex(l => l.items.some(i => i.str.trim().toUpperCase() === label));
+    if (li < 0) return [];
+    const lab = lines[li].items.find(i => i.str.trim().toUpperCase() === label);
+    const xs = lines[li].items.map(i => i.x).sort((a, b) => a - b);
+    const right = xs.find(x => x > lab.x + 5) || 1e9;
+    const out = [];
+    for (let k = li + 1; k < lines.length && out.length < maxLines; k++) {
+      const l = lines[k];
+      if (l.items.some(i => nextLabels.includes(i.str.trim().toUpperCase()))) break;
+      const t = l.items.filter(i => i.x >= lab.x - 4 && i.x < right - 4).map(i => i.str).join(' ').replace(/\s+/g, ' ').trim();
+      if (t) out.push(t);
+    }
+    return out;
+  }
+
+  function sceneCount(s) {
+    let n = 0;
+    String(s || '').replace(/\([^)]*\)/g, '').split(/[,;]+/).forEach(tok => {
+      tok = tok.trim();
+      if (!tok) return;
+      const r = tok.match(/^(\d+)\s*[–—]\s*(\d+)$/); // en/em dash = a range of scenes
+      if (r) { n += Math.max(1, +r[2] - +r[1] + 1); return; }
+      if (/\d/.test(tok)) n += 1;                     // "4", or "4-6" (episode 4, scene 6)
+    });
+    return n;
+  }
+
+  function parse(items) {
+    const lines = toLines(items);
+    const all = lines.map(l => l.text).join('\n');
+    const out = { title: '', date: '', call_time: '', wrap_time: '', location: '', director: '', cast: [], crew: [], warnings: [] };
+
+    // Title: the biggest text on page 1 (above "CALL SHEET").
+    const p1 = items.filter(i => i.page === 1 && i.str.trim());
+    const csLine = lines.find(l => /CALL SHEET/.test(l.text));
+    const top = p1.filter(i => !csLine || i.y < csLine.y - 1);
+    const maxH = Math.max(0, ...top.map(i => i.h));
+    out.title = toLines(top.filter(i => i.h >= maxH - 0.5)).map(l => l.text).join(' ').trim();
+
+    const dm = all.match(/SHOOT DATE\s+(?:[A-Za-z]+,?\s+)?([A-Za-z]+\s+\d{1,2},?\s+\d{4}|\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4})/i);
+    out.date = dm ? isoFromWords(dm[1]) : '';
+    const labels = ['GENERAL CALL', 'EST. WRAP', 'CONTACT', 'WEATHER', 'LOCATION', 'NEAREST HOSPITAL', 'SUN', 'NOTES'];
+    out.call_time = time24(underLabel(lines, 'GENERAL CALL', labels)[0]);
+    out.wrap_time = time24(underLabel(lines, 'EST. WRAP', labels)[0]);
+    if (!out.wrap_time) { const w = all.match(/EST\.?\s*WRAP\s+(\d{1,2}(?::\d{2})?\s*[ap]m)/i); if (w) out.wrap_time = time24(w[1]); }
+    out.location = underLabel(lines, 'LOCATION', labels.concat(['ALL CAST']), 3).filter(t => !/^ALL CAST/i.test(t)).join(', ');
+    const dir = all.match(/Directed by\s+([^•\n]+)/i); if (dir) out.director = dir[1].trim();
+
+    // Cast table: header row has CAST + ROLE + SCENES.
+    const hi = lines.findIndex(l => /\bCAST\b/.test(l.text) && /\bROLE\b/.test(l.text) && /SCENES/.test(l.text));
+    if (hi >= 0) {
+      const H = lines[hi].items.map(i => ({ k: i.str.trim().toUpperCase(), x: i.x })).filter(h => h.k);
+      const col = name => (H.find(h => h.k === name) || {}).x;
+      const cols = [['num', col('#')], ['name', col('CAST')], ['character', col('ROLE')], ['loc', col('LOCATION')], ['call', col('CALL')], ['wrap', col('EST. WRAP')], ['scenes', col('SCENES')]]
+        .filter(c => c[1] !== undefined).sort((a, b) => a[1] - b[1]);
+      for (let k = hi + 1; k < lines.length; k++) {
+        const l = lines[k];
+        if (!/^\d+\s/.test(l.text) && !(l.items[0] && /^\d+$/.test(l.items[0].str.trim()))) {
+          if (out.cast.length) break; else continue;
+        }
+        const row = {};
+        l.items.forEach(it => {
+          let c = cols[0][0];
+          cols.forEach(([key, x]) => { if (it.x >= x - 6) c = key; });
+          row[c] = ((row[c] || '') + ' ' + it.str).trim();
+        });
+        // "1 Lonnie Smith" can arrive as one piece
+        if (!row.name && row.num) { const m = row.num.match(/^(\d+)\s+(.+)$/); if (m) { row.num = m[1]; row.name = m[2]; } }
+        const nm = String(row.name || '').replace(/^\d+\s+/, '').trim();
+        if (!nm || /^tbd$/i.test(nm)) { if (nm) out.warnings.push('Skipped a TBD cast line.'); continue; }
+        out.cast.push({ num: +String(row.num || out.cast.length + 1).replace(/\D/g, '') || out.cast.length + 1, name: nm, character: (row.character || '').trim(),
+          call: time24(row.call), scenesText: (row.scenes || '').trim(), scenes: sceneCount(row.scenes) });
+      }
+    }
+    if (!out.cast.length) out.warnings.push('Couldn\'t find the cast table on this call sheet.');
+
+    // Pay roles: the two with the most scenes are Lead, everyone else Supporting.
+    const ranked = out.cast.slice().sort((a, b) => b.scenes - a.scenes || a.num - b.num);
+    ranked.forEach((c, i) => { c.role = i < 2 ? 'Lead Actor' : 'Supporting Actor'; });
+
+    // Crew: "CAMERA — [Spike G]" lines in Department Instructions.
+    const castNames = new Set(out.cast.map(c => c.name.toLowerCase()));
+    const seen = new Set();
+    const re = /(^|\n)\s*([A-Z][A-Z &\/.]{1,30}?)\s*[—–-]\s*\[([^\]]+)\]/g;
+    let m;
+    while ((m = re.exec(all))) {
+      const dept = m[2].trim();
+      if (/^(BLOCK|LUNCH|UNIT|BREAK|MEAL|STILLS|WRAP)\b/i.test(dept)) continue;
+      m[3].split(/\s*(?:,|&|\/| and )\s*/).forEach(n => {
+        n = n.trim();
+        if (!n || /\d/.test(n) || /^(tbd|n\/?a|none|name|crew|person)$/i.test(n) || /^\[?FUNarios/i.test(n)) return;
+        const k = n.toLowerCase();
+        if (seen.has(k) || castNames.has(k)) return;
+        seen.add(k);
+        out.crew.push({ name: n, dept, role: DEPT_ROLE[dept.toUpperCase()] || '' });
+      });
+    }
+    return out;
+  }
+
+  return { parse, sceneCount, time24 };
+})();
+
+
+/* ---------- callsheet.js ---------- */
+/* =====================================================================
+   Upload Call Sheet — one page: drop the PDF, check what it read, press
+   Save, then the shoot email opens ready to send.
+   ===================================================================== */
+const CS_FOODS = ['CAVA', 'Chipotle', "Jersey Mike's", "Willy's Mexicana Grill"];
+let PDFJS = null;
+async function loadPdfJs() {
+  if (PDFJS) return PDFJS;
+  await new Promise((ok, bad) => {
+    const sc = document.createElement('script');
+    sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+    sc.onload = ok; sc.onerror = () => bad(new Error('Couldn\'t load the PDF reader. Check your internet and try again.'));
+    document.head.appendChild(sc);
+  });
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  PDFJS = window.pdfjsLib;
+  return PDFJS;
+}
+async function pdfItems(buf) {
+  const lib = await loadPdfJs();
+  const doc = await lib.getDocument({ data: buf }).promise;
+  const out = [];
+  for (let p = 1; p <= doc.numPages; p++) {
+    const pg = await doc.getPage(p);
+    const vp = pg.getViewport({ scale: 1 });
+    const tc = await pg.getTextContent();
+    tc.items.forEach(i => out.push({ str: i.str, x: i.transform[4], y: vp.height - i.transform[5], h: Math.abs(i.transform[3]) || i.height, page: p }));
+  }
+  return out;
+}
+function fileToB64(file) {
+  return new Promise((ok, bad) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(',')[1]);
+    r.onerror = () => bad(new Error('Couldn\'t read ' + file.name));
+    r.readAsDataURL(file);
+  });
+}
+
+VIEWS.callsheet = async function (_, main) {
+  if (!can('shoots', 'edit') || !can('attendance', 'edit')) { main.innerHTML = `<div class="empty"><b>You don't have access to this page.</b>It needs edit access to Shoot Days and Attendance.</div>`; return; }
+  const st = { file: null, script: null, d: null };
+  const [talent, people, shoots] = await Promise.all([rows('talent').catch(() => []), rows('people').catch(() => []), rows('shoots').catch(() => [])]);
+  const emailOf = {};
+  people.concat(talent).forEach(r => { const n = String(r.name || r.full_name || '').trim().toLowerCase(); if (n && r.email && !emailOf[n]) emailOf[n] = r.email; });
+  const known = new Set((S.boot.lookups.people || []).map(p => p.name.toLowerCase()));
+  const roles = (fieldOf('attendance', 'role') || {}).o || ['Lead Actor', 'Supporting Actor', 'Small Role/Extra', 'Camera man', 'Audio', 'Director', 'Needs Role'];
+  const roleSel = (v, attr) => `<select class="in" ${attr} style="padding:6px 8px">${roles.map(r => `<option ${r === v ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select>`;
+
+  function drawUpload() {
+    main.innerHTML = header('Upload Call Sheet', 'Drop in the call sheet PDF. The hub reads it, adds the shoot and everyone\'s day to payroll, then opens the cast email ready to send.') + `
+      <label class="card" id="csDrop" style="display:block;text-align:center;padding:46px 20px;border-style:dashed;cursor:pointer">
+        <input type="file" id="csFile" accept="application/pdf,.pdf" class="hidden">
+        <div style="font-size:34px">📄</div><b style="display:block;margin:8px 0 4px">Choose the call sheet PDF</b>
+        <span class="muted small">or drag it here</span></label>
+      <div class="err" id="csErr" style="margin-top:10px"></div>`;
+    const drop = $('#csDrop', main), inp = $('#csFile', main);
+    inp.onchange = () => inp.files[0] && readFile(inp.files[0]);
+    drop.ondragover = e => { e.preventDefault(); drop.style.borderColor = 'var(--red)'; };
+    drop.ondragleave = () => { drop.style.borderColor = ''; };
+    drop.ondrop = e => { e.preventDefault(); drop.style.borderColor = ''; const f = e.dataTransfer.files[0]; if (f) readFile(f); };
+  }
+
+  async function readFile(file) {
+    if (!/pdf$/i.test(file.type) && !/\.pdf$/i.test(file.name)) { $('#csErr', main).textContent = 'That isn\'t a PDF.'; return; }
+    $('#csDrop', main).innerHTML = '<b>Reading the call sheet…</b>';
+    try {
+      const d = CS.parse(await pdfItems(await file.arrayBuffer()));
+      st.file = file; st.d = d;
+      d.cast.forEach(c => { c.email = emailOf[c.name.toLowerCase()] || ''; });
+      const prods = S.boot.lookups.productions || [];
+      d.production = prods.find(p => d.title.toLowerCase().startsWith(p.toLowerCase())) || d.title.replace(/\s+[—–-]\s+EP.*$/i, '');
+      d.food = '';
+      drawReview();
+    } catch (e) { drawUpload(); $('#csErr', main).textContent = 'Couldn\'t read that PDF: ' + e.message; }
+  }
+
+  function drawReview() {
+    const d = st.d;
+    const dup = shoots.find(s => s.date === d.date && String(s.title).toLowerCase() === d.title.toLowerCase() && s.status !== 'Cancelled');
+    const missing = d.cast.filter(c => !c.email).length;
+    const notPeople = d.cast.concat(d.crew).filter(p => !known.has(p.name.toLowerCase()));
+    main.innerHTML = header('Upload Call Sheet', `Read from <b>${esc(st.file.name)}</b>. Check it, fix anything that's off, then save.`,
+      `<button class="btn ghost small" id="csAgain">Upload a different file</button>`) + `
+      ${d.warnings.map(w => `<div class="banner" style="margin-bottom:10px"><div>${esc(w)}</div></div>`).join('')}
+      ${dup ? `<div class="banner blue" style="margin-bottom:12px"><div>This shoot is already in the hub (${esc(fmtDate(dup.date, { dow: true }))}). Saving updates it instead of making a second one. People already marked for that day are left as they are.</div></div>` : ''}
+      <div class="card" style="margin-bottom:14px"><h3>Shoot</h3>
+        <div class="form-grid">
+          <div class="field"><label class="lbl">Shoot date</label><input class="in" type="date" id="sDate" value="${esc(d.date)}"></div>
+          <div class="field"><label class="lbl">Production</label><input class="in" id="sProd" value="${esc(d.production)}" list="dl-csprod"></div>
+          <datalist id="dl-csprod">${(S.boot.lookups.productions || []).map(p => `<option value="${esc(p)}">`).join('')}</datalist><div class="field"><label class="lbl">Episode / title</label><input class="in" id="sTitle" value="${esc(d.title)}"></div>
+          <div class="field"><label class="lbl">Location</label><input class="in" id="sLoc" value="${esc(d.location)}"></div>
+          <div class="field"><label class="lbl">Call time</label><input class="in" type="time" id="sCall" value="${esc(d.call_time)}"></div>
+          <div class="field"><label class="lbl">Est. wrap</label><input class="in" type="time" id="sWrap" value="${esc(d.wrap_time)}"></div>
+          <div class="field"><label class="lbl">Food that day</label><input class="in" id="sFood" value="${esc(d.food)}" list="dl-food" placeholder="Pick or type a restaurant"><datalist id="dl-food">${CS_FOODS.map(f => `<option value="${esc(f)}">`).join('')}</datalist></div>
+          <div class="field"><label class="lbl">Script (optional, attached to the email)</label><input class="in" type="file" id="sScript" accept=".pdf,application/pdf,.doc,.docx"></div>
+        </div></div>
+      <div class="card" style="margin-bottom:14px"><h3>Cast <span class="muted small" style="font-weight:500">gets the email + a calendar invite</span></h3>
+        <div class="table-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Character</th><th>Scenes</th><th>Pay role</th><th>Email</th><th></th></tr></thead><tbody>
+        ${d.cast.map((c, i) => `<tr style="cursor:default" data-c="${i}"><td><input class="in" data-k="name" value="${esc(c.name)}" style="padding:6px 8px;min-width:140px">${known.has(c.name.toLowerCase()) ? '' : '<div class="tiny" style="color:var(--amber)">Not in People &amp; Rates yet</div>'}</td>
+          <td><input class="in" data-k="character" value="${esc(c.character)}" style="padding:6px 8px;min-width:100px"></td>
+          <td class="mono" title="${esc(c.scenesText)}">${c.scenes}</td>
+          <td>${roleSel(c.role, 'data-k="role"')}</td>
+          <td><input class="in" data-k="email" value="${esc(c.email)}" placeholder="No email on file — type one" style="padding:6px 8px;min-width:190px;${c.email ? '' : 'border-color:rgba(242,169,59,.6)'}"></td>
+          <td><button class="btn ghost small" data-del="c${i}" title="Remove">✕</button></td></tr>`).join('')}
+        </tbody></table></div>
+        <div class="tiny muted" style="margin-top:8px">The two with the most scenes are set to Lead, everyone else Supporting. Change any of them here.</div></div>
+      <div class="card" style="margin-bottom:14px"><h3>Crew <span class="muted small" style="font-weight:500">added to payroll for the day, no email</span></h3>
+        <div class="table-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Department</th><th>Pay role</th><th></th></tr></thead><tbody>
+        ${d.crew.map((c, i) => `<tr style="cursor:default" data-w="${i}"><td><input class="in" data-k="name" value="${esc(c.name)}" style="padding:6px 8px">${known.has(c.name.toLowerCase()) ? '' : '<div class="tiny" style="color:var(--amber)">Not in People &amp; Rates yet</div>'}</td>
+          <td class="muted">${esc(c.dept)}</td><td>${roleSel(c.role || 'Needs Role', 'data-k="role"')}</td>
+          <td><button class="btn ghost small" data-del="w${i}" title="Remove">✕</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No crew found on the call sheet.</td></tr>'}
+        </tbody></table></div>
+        <button class="btn ghost small" id="addCrew" style="margin-top:10px">${icon('plus')}Add crew</button></div>
+      ${notPeople.length ? `<div class="banner" style="margin-bottom:14px"><div><b>${notPeople.length} ${notPeople.length === 1 ? 'person isn\'t' : 'people aren\'t'} in People &amp; Rates:</b> ${notPeople.map(p => esc(p.name)).join(', ')}. They're still added to attendance and paid by their role's rate. Add them in People &amp; Rates if they need W-9 or contract tracking.</div></div>` : ''}
+      <div class="err" id="csErr" style="margin-bottom:10px"></div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <button class="btn" id="csSave">${icon('check')}Save shoot &amp; open email</button>
+        <span class="muted small">${missing ? `${missing} cast ${missing === 1 ? 'has' : 'have'} no email yet. Type it above or they'll be left off.` : 'Everyone has an email.'} Nothing is sent until you press Send in the next step.</span></div>`;
+    $('#csAgain', main).onclick = drawUpload;
+    $('#sScript', main).onchange = e => { st.script = e.target.files[0] || null; };
+    $$('[data-c] [data-k]', main).forEach(el => el.onchange = () => { st.d.cast[+el.closest('tr').dataset.c][el.dataset.k] = el.value.trim(); });
+    $$('[data-w] [data-k]', main).forEach(el => el.onchange = () => { st.d.crew[+el.closest('tr').dataset.w][el.dataset.k] = el.value.trim(); });
+    $$('[data-del]', main).forEach(b => b.onclick = () => { keepShoot(); const k = b.dataset.del; (k[0] === 'c' ? st.d.cast : st.d.crew).splice(+k.slice(1), 1); drawReview(); });
+    $('#addCrew', main).onclick = () => { keepShoot(); st.d.crew.push({ name: '', dept: 'Crew', role: 'Needs Role' }); drawReview(); };
+    $('#csSave', main).onclick = save;
+  }
+  function keepShoot() {
+    const d = st.d, v = id => $('#' + id, main).value.trim();
+    Object.assign(d, { date: v('sDate'), production: v('sProd'), title: v('sTitle'), location: v('sLoc'), call_time: v('sCall'), wrap_time: v('sWrap'), food: v('sFood') });
+  }
+
+  async function save() {
+    keepShoot();
+    const d = st.d, err = $('#csErr', main);
+    err.textContent = '';
+    if (!d.date) { err.textContent = 'Add the shoot date.'; return; }
+    const cast = d.cast.filter(c => c.name), crew = d.crew.filter(c => c.name);
+    if (!cast.length) { err.textContent = 'There\'s no cast to save.'; return; }
+    const bad = cast.filter(c => c.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email));
+    if (bad.length) { err.textContent = 'Check this email: ' + bad.map(c => c.email).join(', '); return; }
+    const btn = $('#csSave', main);
+    btn.disabled = true; btn.textContent = 'Saving…';
+    try {
+      const pdf = { name: st.file.name, type: 'application/pdf', b64: await fileToB64(st.file) };
+      const script = st.script ? { name: st.script.name, type: st.script.type || 'application/pdf', b64: await fileToB64(st.script) } : null;
+      const r = (await api('callSheetSave', {
+        shoot: { date: d.date, production: d.production, title: d.title, location: d.location, call_time: d.call_time, wrap_time: d.wrap_time, food: d.food },
+        cast: cast.map(c => ({ name: c.name, character: c.character, role: c.role })), crew: crew.map(c => ({ name: c.name, role: c.role })), pdf, script
+      })).result;
+      ['shoots', 'attendance', 'payroll'].forEach(k => delete S.cache[k]);
+      toast(`Shoot ${r.existed ? 'updated' : 'saved'} · ${r.added} added to attendance${r.updated ? `, ${r.updated} updated` : ''}`, 'ok');
+      const emails = {};
+      cast.forEach(c => { if (c.email) emails[c.name.toLowerCase()] = c.email; });
+      drawDone(r);
+      openEmail('cast', { shootId: r.shootId, emails }, () => drawDone(r, true));
+    } catch (e) { btn.disabled = false; btn.innerHTML = `${icon('check')}Save shoot &amp; open email`; err.textContent = e.message; }
+  }
+
+  function drawDone(r, sent) {
+    main.innerHTML = header('Upload Call Sheet', '') + `
+      <div class="card" style="text-align:center;padding:34px 20px">
+        <div style="font-size:34px">${sent ? '✅' : '🎬'}</div>
+        <h3 style="justify-content:center;margin:10px 0 6px">${sent ? 'Email sent' : 'Shoot saved'}</h3>
+        <div class="muted small" style="margin-bottom:16px">${r.added} added to attendance${r.updated ? `, ${r.updated} updated` : ''}. Mark who came in on the Attendance page after the shoot.</div>
+        <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+          ${sent ? '' : `<button class="btn" id="dEmail">${icon('mail')}Open the email again</button>`}
+          <button class="btn ghost" id="dAtt">Go to Attendance</button><button class="btn ghost" id="dShoot">See the shoot</button><button class="btn ghost" id="dNew">Upload another</button>
+          ${r.callSheetLink ? `<a class="btn ghost" href="${esc(r.callSheetLink)}" target="_blank" rel="noopener">Call sheet in Drive</a>` : ''}</div></div>`;
+    const e = $('#dEmail', main); if (e) e.onclick = () => openEmail('cast', { shootId: r.shootId }, () => drawDone(r, true));
+    $('#dAtt', main).onclick = () => go('#/m/attendance');
+    $('#dShoot', main).onclick = () => go('#/m/shoots');
+    $('#dNew', main).onclick = () => { st.file = st.script = st.d = null; drawUpload(); };
+  }
+
+  drawUpload();
+};
+
 /* ---------- home.js ---------- */
 /* =====================================================================
    Home — "what needs me today", adapted to each person's role
@@ -1471,6 +1790,7 @@ VIEWS.home = async function (_, main) {
   const qa = [];
   if (can('attendance', 'edit')) qa.push(`<button class="btn soft small" data-go="#/m/attendance">${icon('check')}Mark attendance</button>`);
   if (canCreate('deliverables')) qa.push(`<button class="btn soft small" data-act="submitVideo">${icon('film')}Submit a video</button>`);
+  if (can('shoots', 'edit') && can('attendance', 'edit')) qa.push(`<button class="btn soft small" data-go="#/callsheet">${icon('clapper')}Upload call sheet</button>`);
   if (canCreate('shoots')) qa.push(`<button class="btn soft small" data-act="newShoot">${icon('clapper')}New shoot day</button>`);
   if (canCreate('supplies')) qa.push(`<button class="btn soft small" data-act="newSupply">${icon('box')}Request supplies</button>`);
   if (canCreate('calendar')) qa.push(`<button class="btn soft small" data-act="newEvent">${icon('calendar')}Add event</button>`);
@@ -2216,7 +2536,8 @@ async function openEmail(kind, params = {}, after) {
   let p;
   try { p = (await api('emailPreview', { kind, ...params })).preview; } catch (e) { return fail(e); }
   const body = document.createElement('div');
-  const rec = p.recipients.map((r, i) => ({ ...r, i, on: !!r.email }));
+  const typed = params.emails || {};
+  const rec = p.recipients.map((r, i) => { const email = r.email || typed[String(r.name || '').toLowerCase()] || ''; return { ...r, email, i, on: !!email }; });
   const personalHint = p.personalized ? `<div class="hint">Each person gets their own copy. <code>{first_name}</code>, <code>{name}</code> and <code>{role}</code> are filled in for each person.</div>` : '';
   body.innerHTML = `
     ${p.fromOk ? '' : `<div class="banner red"><div>${esc(p.fromWarning)}</div></div>`}
