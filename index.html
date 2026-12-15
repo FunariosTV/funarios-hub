@@ -19,6 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" defer></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js" defer></script>
+<script src="chat.js?v=1" defer></script>
 
 <!-- ======================================================================
      ONE SETUP STEP: paste your Apps Script Web App URL between the quotes.
@@ -461,6 +462,17 @@ aside#side{background:linear-gradient(180deg,#121110,#0d0c0b)}
 .empty{background:rgba(255,255,255,.01);padding:44px 20px}
 .empty b{display:inline;color:var(--text)}
 .empty > b:first-child{display:block;font-family:var(--display);font-weight:400;font-size:17px;letter-spacing:.3px;margin-bottom:6px}
+/* ---------- install button / banner ---------- */
+.install-banner{position:fixed;right:20px;bottom:20px;z-index:45;width:min(380px,calc(100vw - 24px));background:var(--bg2);border:1px solid var(--line2);border-radius:14px;box-shadow:var(--shadow);padding:14px;display:flex;gap:12px;align-items:center;animation:pop .2s ease-out}
+.install-banner img{width:44px;height:44px;border-radius:10px;flex:none}
+.install-banner .ib-text{flex:1;min-width:0;font-size:14px;line-height:1.35}
+.install-banner .ib-text b{display:block;font-size:15px}
+.install-banner .ib-actions{display:flex;flex-direction:column;gap:6px}
+.install-steps{margin:0;padding-left:22px;line-height:1.6}
+.install-steps li{margin:6px 0}
+.install-steps .key{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border:1px solid var(--line2);border-radius:6px;background:var(--panel2);font-weight:700;white-space:nowrap}
+@media (max-width:820px){.install-banner{left:12px;right:12px;width:auto;bottom:calc(76px + env(safe-area-inset-bottom))}}
+@media print{.install-banner{display:none!important}}
 </style>
 </head>
 <body>
@@ -477,6 +489,7 @@ aside#side{background:linear-gradient(180deg,#121110,#0d0c0b)}
     <button class="btn" id="loginBtn" type="submit">Sign in</button>
     <div class="err" id="loginErr" style="margin-top:12px;min-height:20px"></div>
     <div class="tiny" style="margin-top:6px"><a href="#/" id="toReset">Forgot password?</a></div>
+    <div class="tiny hidden" data-install style="margin-top:6px"><a href="#/">📲 Install the Hub as an app</a></div>
     <div class="tiny" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">Actor on a FUNarios call sheet? <a href="#/join" id="toJoin">Create your account</a></div>
   </form>
   <form class="login-card hidden" id="joinForm" autocomplete="on">
@@ -513,6 +526,7 @@ aside#side{background:linear-gradient(180deg,#121110,#0d0c0b)}
     <nav id="nav"></nav>
     <div class="side-foot">
       <div class="who"><div class="avatar" id="whoAv"></div><div style="min-width:0"><b id="whoName"></b><span id="whoRole"></span></div></div>
+      <button class="btn ghost small hidden" data-install id="installBtn" style="width:100%;margin-top:12px">📲  Install app</button>
       <button class="btn ghost small theme-btn" id="themeBtn" style="margin-top:12px"></button>
       <button class="btn ghost small" id="logoutBtn" style="width:100%;margin-top:8px">Sign out</button>
     </div>
@@ -1163,6 +1177,7 @@ async function boot() {
   buildNav();
   renderRoute();
   if (LIVE.on) liveStart();
+  if (window.hubPush) hubPush.onBoot();
 }
 
 function signOutLocal() {
@@ -1271,6 +1286,186 @@ async function start() {
   }
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
+
+/* ---------- install.js ---------- */
+/* =====================================================================
+   "Install app" button. Lets people put the Hub on their home screen,
+   dock or taskbar so it opens like a real app (own icon, no browser bar).
+   - Chrome / Edge / Android / Samsung: one tap, using the browser's own
+     install prompt.
+   - iPhone / iPad / Mac Safari / everything else: shows simple steps for
+     that exact device.
+   Hidden once the Hub is already running as an installed app.
+   Other code can call window.hubInstall.open() to show the install help.
+   ===================================================================== */
+const hubInstall = (() => {
+  const DISMISS_KEY = 'funhub_install_dismissed';
+  const ua = navigator.userAgent || '';
+  const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isAndroid = /Android/i.test(ua);
+  const isInApp = /FBAN|FBAV|FB_IAB|Instagram|Line\/|Snapchat|TikTok|musical_ly|LinkedInApp|Twitter|GSA\//i.test(ua);
+  const isSamsung = /SamsungBrowser/i.test(ua);
+  const isEdge = /Edg(e|A|iOS)?\//i.test(ua);
+  const isFirefox = /Firefox|FxiOS/i.test(ua);
+  const isChromeIOS = /CriOS/i.test(ua);
+  const isMacSafari = !isIOS && /Macintosh/.test(ua) && /Safari/.test(ua) && !/Chrome|Chromium|Edg|Firefox|OPR/.test(ua);
+  const isMobile = isIOS || isAndroid;
+  let deferred = null;
+
+  const installed = () =>
+    window.matchMedia('(display-mode: standalone)').matches ||
+    window.matchMedia('(display-mode: window-controls-overlay)').matches ||
+    window.navigator.standalone === true;
+
+  // Chrome / Edge / Android hand us their install prompt here.
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e; refresh(); });
+  window.addEventListener('appinstalled', () => {
+    deferred = null; closeBanner(); refresh();
+    try { if (typeof closeTop === 'function' && $('.modal.install-help')) closeTop(); } catch (x) {}
+    toast('FUNarios Hub is installed. Open it from your home screen, dock or apps.', 'ok');
+  });
+
+  const shareIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>';
+  const k = s => `<span class="key">${s}</span>`;
+
+  function steps() {
+    if (isInApp) return {
+      intro: 'You opened the Hub inside another app (like Instagram or Facebook), which can\'t install it. Open it in your phone\'s real browser first:',
+      list: [
+        `Tap ${k('•••')} or the menu in the corner of this screen.`,
+        `Choose ${k(isIOS ? 'Open in Safari' : 'Open in browser')} (or ${k('Open in Chrome')}).`,
+        'Then tap Install app again from there.'
+      ],
+      copy: true
+    };
+    if (isIOS) {
+      const where = isChromeIOS || isEdge ? `Tap the Share button ${k(shareIcon + ' Share')} next to the address bar.`
+        : isFirefox ? `Tap the menu ${k('☰')} then ${k(shareIcon + ' Share')}.`
+        : `Tap the Share button ${k(shareIcon)} at the bottom of the screen (on newer iPhones, tap ${k('•••')} first, then ${k('Share')}).`;
+      return {
+        intro: 'On iPhone and iPad it takes a few taps:',
+        list: [
+          where,
+          `Scroll down and tap ${k('Add to Home Screen')}. If you don't see it, tap ${k('View More')} or ${k('Edit Actions')} first.`,
+          `Leave ${k('Open as Web App')} switched on if you see it, then tap ${k('Add')}.`,
+          'Open FUNarios from your home screen from now on. You\'ll need to sign in once more there.'
+        ]
+      };
+    }
+    if (isMacSafari) return {
+      intro: 'On a Mac in Safari:',
+      list: [
+        `In the menu bar, click ${k('File')} then ${k('Add to Dock…')} (or click ${k(shareIcon)} then ${k('Add to Dock')}).`,
+        `Click ${k('Add')}. FUNarios now opens from your Dock and Launchpad like any app.`,
+        'Sign in once more in the new app window.'
+      ],
+      note: 'Needs macOS Sonoma or newer. On older Macs, use Chrome or Edge instead.'
+    };
+    if (isSamsung) return {
+      intro: 'In Samsung Internet:',
+      list: [`Tap the menu ${k('☰')} at the bottom right.`, `Tap ${k('Add page to')} then ${k('Home screen')}.`, `Tap ${k('Add')}.`]
+    };
+    if (isFirefox && isAndroid) return {
+      intro: 'In Firefox on Android:',
+      list: [`Tap the menu ${k('⋮')}.`, `Tap ${k('Install')} or ${k('Add to Home screen')}.`, `Tap ${k('Add')}.`]
+    };
+    if (isFirefox) return {
+      intro: 'Firefox on computers can\'t install web apps yet.',
+      list: ['Open this same page in Google Chrome or Microsoft Edge.', 'Click Install app again there. It takes one click.'],
+      copy: true
+    };
+    if (isAndroid) return {
+      intro: 'In Chrome on Android:',
+      list: [`Tap the menu ${k('⋮')} at the top right.`, `Tap ${k('Install app')} or ${k('Add to Home screen')}.`, `Tap ${k('Install')}.`]
+    };
+    if (isEdge) return {
+      intro: 'In Microsoft Edge:',
+      list: [`Click the menu ${k('⋯')} at the top right.`, `Click ${k('Apps')} then ${k('Install FUNarios Hub')}.`, `Click ${k('Install')}. It opens in its own window and shows in your Start menu or Dock.`]
+    };
+    return {
+      intro: 'In Google Chrome:',
+      list: [
+        `Click the install icon ${k('⊕')} at the right end of the address bar, or open the menu ${k('⋮')}.`,
+        `Choose ${k('Cast, save and share')} then ${k('Install page as app…')} (older Chrome: ${k('Install FUNarios Hub…')}).`,
+        `Click ${k('Install')}. It opens in its own window and shows in your Start menu, Dock or taskbar.`
+      ]
+    };
+  }
+
+  async function open() {
+    if (installed()) { toast('You\'re already using the installed app.'); return; }
+    if (deferred) {
+      const ev = deferred; deferred = null;
+      try {
+        ev.prompt();
+        const choice = await ev.userChoice;
+        if (choice && choice.outcome === 'accepted') { closeBanner(); return; }
+      } catch (x) { /* fall through to the written steps */ return showHelp(); }
+      refresh();
+      return;
+    }
+    showHelp();
+  }
+
+  function showHelp() {
+    const s = steps();
+    const el = modal({
+      title: 'Install FUNarios Hub', cls: 'small install-help',
+      body: `<div style="display:flex;gap:12px;align-items:center;margin-bottom:12px"><img src="icon-192.png" alt="" width="48" height="48" style="border-radius:11px"><div class="muted small" style="line-height:1.4">Get the Hub on your ${isMobile ? 'home screen' : 'computer'} with its own icon. It opens full screen, like a real app.</div></div>
+        <p style="margin:0 0 6px;font-weight:600">${s.intro}</p>
+        <ol class="install-steps">${s.list.map(li => `<li>${li}</li>`).join('')}</ol>
+        ${s.note ? `<div class="muted small" style="margin-top:8px">${s.note}</div>` : ''}`,
+      footer: `${s.copy ? '<button class="btn ghost" data-a="copy">Copy link</button>' : ''}<button class="btn" data-a="ok">Got it</button>`
+    });
+    el.querySelector('[data-a=ok]').onclick = () => closeTop();
+    const c = el.querySelector('[data-a=copy]');
+    if (c) c.onclick = async () => {
+      const url = location.origin + location.pathname;
+      try { await navigator.clipboard.writeText(url); c.textContent = 'Copied ✓'; } catch (x) { promptBox('Copy this link', { value: url, ok: 'Done' }); }
+    };
+  }
+
+  // ---- buttons ----
+  function refresh() {
+    const hide = installed();
+    $$('[data-install]').forEach(b => b.classList.toggle('hidden', hide));
+  }
+
+  // ---- one-time banner after sign-in (phones, or computers that can install in one click) ----
+  function closeBanner() { const b = $('#installBanner'); if (b) b.remove(); }
+  function maybeBanner() {
+    if (installed() || $('#installBanner')) return;
+    const last = Number(store.get(DISMISS_KEY) || 0);
+    if (last && Date.now() - last < 30 * 864e5) return; // asked in the last 30 days
+    if (!isMobile && !deferred) return;
+    const b = document.createElement('div');
+    b.id = 'installBanner'; b.className = 'install-banner'; b.setAttribute('role', 'dialog'); b.setAttribute('aria-label', 'Install the app');
+    b.innerHTML = `<img src="icon-192.png" alt=""><div class="ib-text"><b>Get the FUNarios app</b><span class="muted">Add the Hub to your ${isMobile ? 'home screen' : 'computer'}. It opens like a real app.</span></div>
+      <div class="ib-actions"><button class="btn small" data-a="go">Install</button><button class="btn ghost small" data-a="no">Not now</button></div>`;
+    b.querySelector('[data-a=go]').onclick = () => { store.set(DISMISS_KEY, String(Date.now())); closeBanner(); open(); };
+    b.querySelector('[data-a=no]').onclick = () => { store.set(DISMISS_KEY, String(Date.now())); closeBanner(); };
+    document.body.appendChild(b);
+  }
+
+  function init() {
+    $$('[data-install]').forEach(b => b.addEventListener('click', e => { e.preventDefault(); const sb = $('#side'); if (sb && sb.classList.contains('open')) { sb.classList.remove('open'); const sc = $('.side-scrim'); if (sc) sc.remove(); } open(); }));
+    refresh();
+    window.matchMedia('(display-mode: standalone)').addEventListener?.('change', refresh);
+    // Offer the banner a few seconds after someone is signed in.
+    const app = $('#app');
+    let timer = null;
+    const watch = () => {
+      if (app && !app.classList.contains('hidden')) { if (!timer) timer = setTimeout(maybeBanner, 4000); }
+      else { clearTimeout(timer); timer = null; closeBanner(); }
+    };
+    if (app) new MutationObserver(watch).observe(app, { attributes: true, attributeFilter: ['class'] });
+    watch();
+  }
+  init();
+
+  return { open, installed, refresh };
+})();
+window.hubInstall = hubInstall;
 
 
 /* ---------- generic.js ---------- */
@@ -3014,13 +3209,13 @@ let ADMIN_TAB = 'users';
 VIEWS.admin = async function (arg, main) {
   if (!S.boot.isAdmin) { main.innerHTML = '<div class="empty"><b>Admins only.</b></div>'; return; }
   if (arg) ADMIN_TAB = arg;
-  const tabs = [['users', 'Users'], ['perms', 'Permissions'], ['import', 'Import & Sync'], ['settings', 'Settings'], ['sessions', 'Signed-in devices'], ['database', 'Database']];
+  const tabs = [['users', 'Users'], ['perms', 'Permissions'], ['import', 'Import & Sync'], ['settings', 'Settings'], ['sessions', 'Signed-in devices'], ['database', 'Database'], ['push', 'Notifications']];
   main.innerHTML = header('Users &amp; Access', 'Create logins, decide who sees what, and pull in data from the old sheets.') +
     `<div class="tabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${ADMIN_TAB === k ? 'on' : ''}">${l}</button>`).join('')}</div><div id="adminBody"></div>`;
   $$('.tabs button', main).forEach(b => b.onclick = () => go('#/admin/' + b.dataset.tab));
   const body = $('#adminBody');
   body.innerHTML = '<div class="sk" style="height:240px"></div>';
-  await ({ users: adminUsers, perms: adminPerms, import: adminImport, settings: adminSettings, sessions: adminSessions, database: adminDatabase })[ADMIN_TAB](body);
+  await ({ users: adminUsers, perms: adminPerms, import: adminImport, settings: adminSettings, sessions: adminSessions, database: adminDatabase, push: b => hubPush.adminPanel(b) })[ADMIN_TAB](body);
 };
 
 // ---------- Users ----------
@@ -3240,6 +3435,178 @@ async function adminDatabase(body) {
     try { await api('adminDbMode', { mode: 'sheets' }); await liveSignOut(); store.del(LIVE_CONF_KEY); location.reload(); } catch (e) { fail(e); }
   };
 }
+
+/* ---------- push.js ---------- */
+/* =====================================================================
+   Push notifications — the bell in the side menu (each person turns them
+   on per device and picks what they hear about) and Admin → Notifications
+   (one-time setup + announcements). The server side is Push.gs; delivery
+   goes through the Supabase function "send-push"; sw.js shows them.
+   ===================================================================== */
+const hubPush = (() => {
+  const EP_KEY = 'funhub_push_ep';
+  const supported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && window.isSecureContext;
+  const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const standalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const info = () => (S.boot && S.boot.push) || { ready: false, cats: [], muted: [] };
+  const keyBytes = b64 => { const s = (b64 + '='.repeat((4 - b64.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/'); return Uint8Array.from(atob(s), c => c.charCodeAt(0)); };
+  const b64u = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  function deviceName() {
+    const ua = navigator.userAgent;
+    const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) || (isIOS() && !/iPhone/.test(ua)) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /CrOS/.test(ua) ? 'Chromebook' : 'Computer';
+    const br = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : '';
+    return os + (br ? ' · ' + br : '') + (standalone() ? ' (app)' : '');
+  }
+  async function reg() {
+    let r = await navigator.serviceWorker.getRegistration();
+    if (!r) r = await navigator.serviceWorker.register('sw.js');
+    return navigator.serviceWorker.ready.then(() => r);
+  }
+  async function currentSub() {
+    if (!supported()) return null;
+    try { const r = await navigator.serviceWorker.getRegistration(); return r ? await r.pushManager.getSubscription() : null; } catch (e) { return null; }
+  }
+  // 'unsupported' | 'install-first' | 'not-ready' | 'blocked' | 'off' | 'on'
+  async function state() {
+    if (!supported()) return isIOS() && !standalone() ? 'install-first' : 'unsupported';
+    if (!info().ready) return 'not-ready';
+    if (Notification.permission === 'denied') return 'blocked';
+    const sub = await currentSub();
+    return sub && Notification.permission === 'granted' ? 'on' : 'off';
+  }
+  async function enable() {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') throw new Error(perm === 'denied' ? 'Notifications are blocked for this site. Allow them in your browser settings, then try again.' : 'You didn\'t allow notifications.');
+    const r = await reg();
+    const key = keyBytes(info().publicKey);
+    let sub = await r.pushManager.getSubscription();
+    if (sub && sub.options && sub.options.applicationServerKey && b64u(sub.options.applicationServerKey) !== info().publicKey) { await sub.unsubscribe(); sub = null; }
+    if (!sub) sub = await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    const out = (await api('pushSubscribe', { subscription: sub.toJSON(), device: deviceName() })).result;
+    store.set(EP_KEY + ':' + S.boot.user.username, sub.endpoint);
+    S.boot.push.devices = out.devices;
+    paintBell();
+  }
+  async function disable() {
+    const sub = await currentSub();
+    if (sub) { try { await api('pushUnsubscribe', { endpoint: sub.endpoint }); } catch (e) {} await sub.unsubscribe(); }
+    store.del(EP_KEY + ':' + S.boot.user.username);
+    paintBell();
+  }
+  // Keep the server's copy in step (browsers sometimes rotate subscriptions).
+  async function resync() {
+    if (!info().ready || !supported() || Notification.permission !== 'granted') return;
+    const sub = await currentSub();
+    if (!sub) return;
+    const k = EP_KEY + ':' + S.boot.user.username;
+    if (store.get(k) === sub.endpoint) return;
+    try { await api('pushSubscribe', { subscription: sub.toJSON(), device: deviceName() }, { quiet: true }); store.set(k, sub.endpoint); } catch (e) {}
+  }
+
+  async function paintBell() {
+    const foot = $('#side .side-foot');
+    if (!foot || !S.boot) return;
+    let b = $('#pushBtn');
+    if (!b) {
+      b = document.createElement('button');
+      b.id = 'pushBtn'; b.className = 'btn ghost small theme-btn'; b.style.marginTop = '12px';
+      const theme = $('#themeBtn'); if (theme) { theme.style.marginTop = '8px'; foot.insertBefore(b, theme); } else foot.appendChild(b);
+      b.onclick = () => { const sc = $('.side-scrim'); if (sc) sc.click(); openPanel(); };
+    }
+    const st = await state();
+    b.innerHTML = `🔔  Notifications${st === 'on' ? ' <span class="pill green" style="margin-left:4px;padding:1px 7px">On</span>' : st === 'not-ready' || st === 'unsupported' ? '' : ' <span class="pill amber" style="margin-left:4px;padding:1px 7px">Off</span>'}`;
+  }
+
+  async function openPanel() {
+    const el = modal({ title: '🔔 Notifications', cls: 'small', body: '<div class="sk" style="height:120px"></div>' });
+    const content = el.querySelector('.content');
+    const draw = async () => {
+      const st = await state(), i = info();
+      const msg = {
+        'install-first': `<p>On iPhone and iPad, notifications work once the Hub is on your Home Screen.</p><p class="small muted">Tap <b>Share</b> → <b>Add to Home Screen</b>, open the Hub from that icon, sign in, and tap this bell again.</p>${window.hubInstall && hubInstall.open ? '<button class="btn" data-a="install">Show me how</button>' : ''}`,
+        unsupported: '<p>This browser can\'t show notifications. Try Chrome, Edge, Firefox or Safari (on a Mac, or on iPhone from the Home Screen app).</p>',
+        'not-ready': `<p>Notifications aren't switched on for the Hub yet.</p>${S.boot.isAdmin ? '<button class="btn" data-a="admin">Set them up</button>' : '<p class="small muted">An admin needs to finish setting them up.</p>'}`,
+        blocked: '<p><b>Notifications are blocked</b> for the Hub on this device.</p><p class="small muted">Click the lock / settings icon next to the web address (or your phone\'s Settings → Notifications), allow notifications for this site, then reload.</p>',
+        off: '<p>Get a buzz on this device when something needs you: a new task, a shoot you\'re on, a video review, when you get paid.</p><button class="btn" data-a="on">Turn on for this device</button>',
+        on: '<p><span class="pill green">On</span> This device gets Hub notifications.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn soft" data-a="test">Send me a test</button><button class="btn ghost" data-a="off">Turn off on this device</button></div>'
+      }[st];
+      const cats = (i.cats || []).filter(([k]) => k !== 'messages' || window.hubChat);
+      content.innerHTML = msg + (i.ready && (st === 'on' || st === 'off') ? `<hr style="border:0;border-top:1px solid var(--line);margin:16px 0">
+        <div class="lbl" style="margin-bottom:8px">Tell me about</div>
+        <div style="display:grid;gap:8px">${cats.map(([k, l]) => `<label class="small" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-cat="${k}" ${i.muted.includes(k) ? '' : 'checked'} ${k === 'announcements' ? 'disabled' : ''}>${esc(l)}</label>`).join('')}</div>
+        <div class="tiny muted" style="margin-top:10px">These choices apply to all your devices.${i.devices ? ` You have notifications on ${i.devices} device${i.devices === 1 ? '' : 's'}.` : ''}</div>` : '') + '<div class="small" id="pushErr" style="color:var(--red2);margin-top:10px"></div>';
+      const act = (a, fn) => { const b = content.querySelector(`[data-a=${a}]`); if (b) b.onclick = async () => { b.disabled = true; try { await fn(); } catch (e) { $('#pushErr').textContent = e.message; } b.disabled = false; }; };
+      act('on', async () => { await enable(); toast('Notifications on 🔔', 'ok'); await draw(); });
+      act('off', async () => { await disable(); toast('Notifications off for this device'); await draw(); });
+      act('test', async () => { const r = (await api('pushTest')).result || {}; toast(r.sent ? 'Test sent — it should pop up in a few seconds' : 'Nothing was sent' + (r.error ? ': ' + r.error : ''), r.sent ? 'ok' : 'err'); });
+      act('admin', async () => { closeAll(); go('#/admin/push'); });
+      act('install', async () => { closeAll(); hubInstall.open(); });
+      content.querySelectorAll('[data-cat]').forEach(c => c.onchange = async () => {
+        const off = [...content.querySelectorAll('[data-cat]')].filter(x => !x.checked).map(x => x.dataset.cat);
+        try { S.boot.push.muted = (await api('pushPrefs', { off })).result.muted; } catch (e) { fail(e); }
+      });
+    };
+    await draw();
+  }
+
+  // ---------- Admin → Users & Access → Notifications ----------
+  async function adminPanel(body) {
+    const st = (await api('adminPushStatus')).status;
+    const step = (done, n, title, html) => `<div class="card" style="margin-bottom:12px"><h3><span class="pill ${done ? 'green' : ''}">${done ? '✓' : n}</span> ${title}</h3>${html}</div>`;
+    const live = st.fn.ok && st.hasKeys;
+    body.innerHTML =
+      step(st.fn.ok, 1, 'Sending service (Supabase)', st.fn.ok ? `<p class="small muted">The <code>send-push</code> function is answering.</p>`
+        : `<p class="small muted">Deploy the <code>send-push</code> Edge Function in Supabase (Edge Functions → Deploy a new function → Via Editor), then open its settings and turn <b>off</b> “Verify JWT”.</p><p class="small" style="color:var(--red2)">${esc(st.fn.error)}</p><button class="btn soft small" data-a="recheck">${icon('refresh')}Check again</button>`) +
+      step(st.hasKeys, 2, 'Notification keys', st.hasKeys ? '<p class="small muted">Created. They stay the same from now on.</p>'
+        : `<p class="small muted">One click. Your browser makes the Hub's own key pair and saves it to the server.</p><button class="btn" data-a="keys">Create keys</button>`) +
+      (live ? `<div class="card" style="margin-bottom:12px"><h3>${icon('megaphone')} Send an announcement</h3>
+        <div class="field"><label class="lbl">Title</label><input class="in" id="paTitle" maxlength="100" placeholder="Wrap party Friday 🎉"></div>
+        <div class="field"><label class="lbl">Message</label><textarea class="in" id="paBody" maxlength="300" placeholder="8pm at the studio. Bring a friend."></textarea></div>
+        <div class="field"><label class="lbl">Who gets it</label><div class="ms" id="paRoles">${st.roles.map(r => `<label><input type="checkbox" value="${esc(r)}">${esc(r)}</label>`).join('')}</div><div class="hint">Leave all unticked to send to everyone.</div></div>
+        <button class="btn" data-a="send">${icon('megaphone')}Send now</button></div>
+      <div class="card" style="margin-bottom:12px"><h3>Who has them on</h3>
+        <p class="small"><b>${st.devices}</b> device${st.devices === 1 ? '' : 's'} · ${st.people.length} ${st.people.length === 1 ? 'person' : 'people'}</p>
+        ${st.people.length ? `<div class="small muted">${st.people.map(p => `${esc(p.name)}${p.devices > 1 ? ' (' + p.devices + ')' : ''}`).join(', ')}</div>` : '<p class="small muted">Nobody yet. Everyone turns them on with the 🔔 Notifications button in the side menu.</p>'}
+        ${st.lastError ? `<p class="tiny muted" style="margin-top:10px">Last delivery problem: ${esc(st.lastError)}</p>` : ''}
+        <hr style="border:0;border-top:1px solid var(--line);margin:16px 0">
+        <label class="small" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="paOn" ${st.enabled ? 'checked' : ''}> Notifications switched on for the whole Hub</label>
+        <details style="margin-top:12px"><summary class="tiny muted">Advanced</summary><p class="tiny muted">Replacing the keys turns notifications off on every device; everyone has to tap the bell again.</p><button class="btn ghost small" data-a="rekey">Replace keys</button></details></div>` : '');
+    const b = a => body.querySelector(`[data-a=${a}]`);
+    const makeKeys = async replace => {
+      const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
+      const jwk = await crypto.subtle.exportKey('jwk', kp.privateKey);
+      const pub = b64u(new Uint8Array([4, ...keyBytes(jwk.x), ...keyBytes(jwk.y)]));
+      await api('adminPushSetup', { publicKey: pub, privateKey: jwk.d, replace });
+      S.boot = await api('bootstrap');
+    };
+    if (b('recheck')) b('recheck').onclick = () => adminPanel(body);
+    if (b('keys')) b('keys').onclick = async () => { b('keys').disabled = true; try { await makeKeys(false); toast('Keys created', 'ok'); } catch (e) { fail(e); } adminPanel(body); paintBell(); };
+    if (b('rekey')) b('rekey').onclick = async () => {
+      if (!(await confirmBox('Replace the notification keys? Notifications stop on every device until each person turns them on again.', { ok: 'Replace keys', danger: true }))) return;
+      try { await disable(); await makeKeys(true); toast('Keys replaced', 'ok'); } catch (e) { fail(e); } adminPanel(body); paintBell();
+    };
+    if ($('#paOn', body)) $('#paOn', body).onchange = async e => { try { await api('adminPushEnabled', { on: e.target.checked }); S.boot = await api('bootstrap'); paintBell(); toast(e.target.checked ? 'Notifications on' : 'Notifications paused for everyone', 'ok'); } catch (x) { fail(x); } };
+    if (b('send')) b('send').onclick = async () => {
+      const title = $('#paTitle', body).value.trim(), text = $('#paBody', body).value.trim();
+      const roles = [...body.querySelectorAll('#paRoles input:checked')].map(x => x.value);
+      if (!title) return toast('Add a title', 'err');
+      if (!(await confirmBox(`Send “${esc(title)}” to ${roles.length ? esc(roles.join(', ')) : 'everyone'}?`, { ok: 'Send now', title: 'Send announcement' }))) return;
+      b('send').disabled = true;
+      try { const r = (await api('adminPushSend', { title, body: text, roles })).result || {}; toast(`Sent to ${r.sent || 0} device${r.sent === 1 ? '' : 's'}`, 'ok'); $('#paTitle', body).value = ''; $('#paBody', body).value = ''; } catch (e) { fail(e); }
+      b('send').disabled = false;
+    };
+  }
+
+  // Clicking a notification while the Hub is open: go to the right page.
+  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => {
+    if (e.data && e.data.type === 'hub-nav' && e.data.url && S.boot) go(String(e.data.url));
+  });
+  // Signing out stops this device's notifications (shared computers).
+  document.addEventListener('click', e => { if (e.target.closest && e.target.closest('#logoutBtn')) currentSub().then(s => s && s.unsubscribe()).catch(() => {}); }, true);
+
+  return { onBoot() { paintBell(); resync(); }, open: openPanel, adminPanel, state, enable, disable };
+})();
+window.hubPush = hubPush;
 
 start();
 </script>
