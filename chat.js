@@ -39,6 +39,7 @@
     lastTyping: 0, searchQ: '', searchHits: null, editing: null, mobileList: true
   };
   window.HubChat = CH;   // handy for debugging in the browser console
+  window.hubChat = CH;   // lets the 🔔 Notifications panel show the Messages option
 
   const db = () => LIVE.client;
   const staffOk = () => LIVE.on && S.boot && !(typeof isActor === 'function' && isActor());
@@ -254,6 +255,8 @@
       .select().single();
     dberr(error);
     onMsg({ eventType: 'INSERT', new: data });
+    // Phone/desktop alerts for DMs, @mentions and thread replies (sent by the Hub backend).
+    if (typeof api === 'function') api('chatNotify', { id: data.id }, { quiet: true }).catch(() => {});
     const c = chan(chId);
     if (c && !c.is_member) { c.is_member = true; refreshList(); }
   }
