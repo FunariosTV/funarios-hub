@@ -19,7 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" defer></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js" defer></script>
-<script src="chat.js?v=1" defer></script>
+<script src="chat.js?v=2" defer></script>
 
 <!-- ======================================================================
      ONE SETUP STEP: paste your Apps Script Web App URL between the quotes.
@@ -325,9 +325,22 @@ table.tbl{width:100%;border-collapse:collapse;font-size:14px}
   aside#side.open{transform:none}
   .side-scrim{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:59}
   main{padding:14px 16px 96px}
-  .mobile-top{display:flex;align-items:center;gap:10px;position:sticky;top:0;z-index:30;background:rgba(10,10,12,.92);backdrop-filter:blur(8px);margin:-14px -16px 14px;padding:10px 16px;border-bottom:1px solid var(--line)}
-  .mobile-top .brand-font{font-size:17px;flex:1}
-  .topbar h1{font-size:22px}
+  .mobile-top{display:flex;align-items:center;gap:9px;position:sticky;top:0;z-index:30;background:rgba(10,10,12,.94);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);margin:-14px -16px 16px;padding:calc(8px + env(safe-area-inset-top)) 16px 8px;min-height:52px;box-sizing:border-box;border-bottom:1px solid var(--line)}
+  :root[data-theme="light"] .mobile-top{background:rgba(244,244,247,.94)}
+  .mobile-top img{border-radius:7px;flex:none}
+  .mobile-top .brand-font{font-size:17px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:.3px}
+  .mobile-top .mt-me{width:34px;height:34px;border:1px solid var(--line2);cursor:pointer;padding:0;font-family:inherit}
+  .mobile-top .mt-me:active{transform:scale(.94)}
+  .topbar{margin-bottom:16px;padding-bottom:12px;gap:8px}
+  .topbar h1{font-size:23px;line-height:1.15}
+  .topbar .btn{padding:9px 12px}
+  /* quick actions: one swipeable row instead of a pile of wrapped buttons */
+  .chips.qa{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-left:-16px;margin-right:-16px;padding:0 16px 2px}
+  .chips.qa::-webkit-scrollbar{display:none}
+  .chips.qa > *{flex:none}
+  /* iPhone zooms into any text box under 16px; keep them all at 16px on phones */
+  input,select,textarea{font-size:16px!important}
+  .bottom-nav button{font-size:11px}
   .bottom-nav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:40;background:rgba(16,16,20,.96);backdrop-filter:blur(10px);border-top:1px solid var(--line);padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
   .bottom-nav button{flex:1;background:none;border:0;color:var(--dim);display:flex;flex-direction:column;align-items:center;gap:3px;font-size:10.5px;font-weight:700;padding:4px 0;cursor:pointer}
   .bottom-nav button svg{width:22px;height:22px}
@@ -532,7 +545,7 @@ aside#side{background:linear-gradient(180deg,#121110,#0d0c0b)}
     </div>
   </aside>
   <main>
-    <div class="mobile-top"><button class="btn ghost icon" id="menuBtn" aria-label="Menu"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button><span class="brand-font app-name">FUNarios Hub</span><img src="logo.png" alt="" width="28" height="28"></div>
+    <div class="mobile-top"><img src="logo.png" alt="" width="26" height="26"><span class="brand-font app-name">FUNarios Hub</span><button class="avatar mt-me" id="menuBtn" aria-label="Menu and account"></button></div>
     <div id="view"></div>
   </main>
   <nav class="bottom-nav" id="bottomNav"></nav>
@@ -1143,6 +1156,7 @@ function buildNav() {
   $('#whoName').textContent = u.fullName || u.username;
   $('#whoRole').textContent = u.role + (u.person && u.person !== u.fullName ? ' · ' + u.person : '');
   $('#whoAv').textContent = initials(u.fullName || u.username);
+  $('#menuBtn').textContent = initials(u.fullName || u.username);
   document.title = S.boot.settings.app_name || 'FUNarios Hub';
   $$('.app-name').forEach(el => el.textContent = S.boot.settings.app_name || 'FUNarios Hub');
 }
@@ -2401,7 +2415,7 @@ VIEWS.home = async function (_, main) {
 
   main.innerHTML = `
     <div class="topbar"><div><h1>${esc(greet)}, ${esc(first)}</h1><div class="muted small" style="margin-top:4px">${esc(fmtDate(h.today, { dow: true, year: true }))}</div></div></div>
-    ${qa.length ? `<div class="chips" style="margin-bottom:18px">${qa.join('')}</div>` : ''}
+    ${qa.length ? `<div class="chips qa" style="margin-bottom:18px">${qa.join('')}</div>` : ''}
     ${tiles.length ? `<div class="grid g4 keep2" style="margin-bottom:16px">${tiles.join('')}</div>` : ''}
     <div class="grid g2">
       <div class="grid" style="align-content:start">${shootCard}${upCard}${taskCard}</div>
