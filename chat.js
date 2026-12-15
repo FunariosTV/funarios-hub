@@ -1028,7 +1028,7 @@ main:has(> #view > .ch){padding-bottom:0}
 @media (max-width:820px){
   main:has(> #view > .ch){padding:0 0 0}
   main:has(> #view > .ch) .mobile-top{margin:0}
-  .ch{grid-template-columns:1fr!important;border:0;border-radius:0;height:calc(100dvh - 57px - 62px - env(safe-area-inset-bottom))}
+  .ch{grid-template-columns:1fr!important;border:0;border-radius:0;height:calc(100dvh - 52px - env(safe-area-inset-top) - 62px - env(safe-area-inset-bottom))}
   .ch.ch-has .ch-side{display:none}
   .ch.ch-none .ch-main{display:none}
   .ch-side{border-right:0}
