@@ -653,6 +653,9 @@ main{padding:34px 40px 90px}
 .login-card h1{font-size:44px;font-weight:400;margin:22px 0 8px;line-height:1}
 .login-card p{font-size:14.5px;margin-bottom:26px}
 .login-card .btn{padding:13px;margin-top:14px}
+.keep-in{display:flex;align-items:center;gap:10px;margin:4px 0 2px;font-size:13.5px;color:var(--text);cursor:pointer;user-select:none;-webkit-user-select:none}
+.keep-in input{width:18px;height:18px;margin:0;flex:none;cursor:pointer}
+.keep-in .muted{color:var(--muted)}
 
 /* ---------- calendar & board ---------- */
 .cal-head div{text-transform:none;letter-spacing:0;font-size:12px;font-weight:600}
@@ -724,6 +727,7 @@ main{padding:34px 40px 90px}
     <p>Back-end operations for the FUNarios team. Sign in with the login your admin sent you.</p>
     <div class="field"><label class="lbl" for="lu">Username or email</label><input class="in" id="lu" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required></div>
     <div class="field"><label class="lbl" for="lp">Password</label><div class="pw-wrap"><input class="in" id="lp" type="password" autocomplete="current-password" required><button type="button" id="pwToggle">Show</button></div></div>
+    <label class="keep-in" for="keepIn"><input type="checkbox" id="keepIn" checked><span>Keep me signed in <span class="muted">for 30 days</span></span></label>
     <button class="btn" id="loginBtn" type="submit">Sign in</button>
     <div class="err" id="loginErr" style="margin-top:12px;min-height:20px"></div>
     <div class="tiny" style="margin-top:6px"><a href="#/" id="toReset">Forgot password?</a></div>
@@ -787,6 +791,26 @@ main{padding:34px 40px 90px}
 
 const API = (window.FUN_API_URL || API_URL || '').trim();
 const TOKEN_KEY = 'funhub_token';
+// "Keep me signed in": remember this device for KEEP_DAYS, then ask for the password again.
+// Unticked = signed in only until the browser (or the installed app) is closed.
+const KEEP_DAYS = 30;
+const KEEP_KEY = 'funhub_keep_until';      // localStorage: time this device's sign-in runs out
+const KEEP_TAB_KEY = 'funhub_visit';       // session cookie: marks a "this visit only" sign-in (gone when the browser closes)
+const keep = {
+  remember(on) {
+    if (on) { store.set(KEEP_KEY, String(Date.now() + KEEP_DAYS * 86400000)); }
+    else { store.set(KEEP_KEY, 'tab'); document.cookie = KEEP_TAB_KEY + '=1; path=/; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : ''); }
+    store.set('funhub_keep_pref', on ? '1' : '0');
+  },
+  // Why a saved sign-in shouldn't be used any more ('' = still fine).
+  expired() {
+    const v = store.get(KEEP_KEY);
+    if (!v) { this.remember(true); return ''; }  // signed in before this feature: start their 30 days now
+    if (v === 'tab') return document.cookie.split('; ').includes(KEEP_TAB_KEY + '=1') ? '' : 'tab';
+    return Date.now() > Number(v) ? 'days' : '';
+  },
+  clear() { store.del(KEEP_KEY); document.cookie = KEEP_TAB_KEY + '=; path=/; max-age=0'; }
+};
 
 const S = {
   token: null,
@@ -978,6 +1002,10 @@ async function api(action, data = {}, opts = {}) {
     let out;
     try { out = await res.json(); } catch (e) { throw new Error('The server sent back something unexpected. If you just updated the script, make sure it\'s deployed as a new version.'); }
     if (!out.ok && out.error === 'SESSION_EXPIRED') {
+      // In live mode a hiccup on the server can look like an ended session. If Supabase still
+      // knows this person, get a fresh token and try once more instead of signing them out.
+      if (LIVE.on && !opts.retried && await liveStillSignedIn()) return api(action, data, Object.assign({}, opts, { retried: true }));
+      if (LIVE.on && opts.retried && await liveStillSignedIn()) throw new Error('The server had a hiccup. Please try that again in a moment.');
       if (!opts.quiet) toast('Your session ended — please sign in again.', 'err');
       signOutLocal();
       throw new Error('SESSION_EXPIRED');
@@ -996,7 +1024,7 @@ async function rows(moduleKey, force) {
   if (LIVE.on) {
     setBusy(1);
     try { list = await liveRows(moduleKey); }
-    catch (e) { if (e.message === 'SESSION_EXPIRED') { signOutLocal(); throw e; } list = (await api('list', { module: moduleKey })).rows; }
+    catch (e) { if (e.message === 'SESSION_EXPIRED' && !(await liveStillSignedIn())) { signOutLocal(); throw e; } list = (await api('list', { module: moduleKey })).rows; }
     finally { setBusy(-1); }
   } else list = (await api('list', { module: moduleKey })).rows;
   S.cache[moduleKey] = { rows: list, at: Date.now() };
@@ -1238,6 +1266,16 @@ async function liveInit() {
   return true;
 }
 
+// true when Supabase confirms the saved sign-in is still good (refreshing it if needed).
+async function liveStillSignedIn() {
+  try {
+    const { data, error } = await LIVE.client.auth.refreshSession();
+    if (error || !data || !data.session) return false;
+    S.token = data.session.access_token;
+    return true;
+  } catch (e) { return false; }
+}
+
 async function liveToken() {
   const { data } = await LIVE.client.auth.getSession();
   return data && data.session ? data.session.access_token : null;
@@ -1258,11 +1296,13 @@ async function liveSignIn(username, password) {
     throw new Error(m || 'Sign-in failed.');
   }
   S.token = data.session.access_token;
+  const k = document.getElementById('keepIn');
+  keep.remember(k ? k.checked : true);
 }
 
 async function liveSignOut() {
   liveStop();
-  try { await LIVE.client.auth.signOut(); } catch (e) {}
+  try { await LIVE.client.auth.signOut({ scope: 'local' }); } catch (e) {}
 }
 
 // ---------- reads ----------
@@ -1420,8 +1460,9 @@ async function boot() {
 }
 
 function signOutLocal() {
+  S.token = null; S.boot = null; S.cache = {};   // cleared first so Supabase's "signed out" echo doesn't run this twice
   if (LIVE.on) liveSignOut();
-  S.token = null; S.boot = null; S.cache = {};
+  keep.clear();
   store.del(TOKEN_KEY);
   closeAll();
   $('#view').innerHTML = '';
@@ -1440,7 +1481,7 @@ function initLogin() {
     btn.disabled = true; btn.textContent = 'Signing in…'; err.textContent = '';
     try {
       if (LIVE.on) await liveSignIn($('#lu').value.trim(), $('#lp').value);
-      else { const out = await api('login', { username: $('#lu').value.trim(), password: $('#lp').value }); S.token = out.token; store.set(TOKEN_KEY, out.token); }
+      else { const out = await api('login', { username: $('#lu').value.trim(), password: $('#lp').value }); S.token = out.token; store.set(TOKEN_KEY, out.token); keep.remember($('#keepIn').checked); }
       $('#lp').value = '';
       await boot();
     } catch (x) { err.textContent = x.message; }
@@ -1509,19 +1550,37 @@ function initTheme() {
   $('#themeBtn').onclick = () => { const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light'; store.set('funhub_theme', next); applyTheme(next); };
 }
 
+// Couldn't load the hub (offline, server slow...). Keep the person signed in and offer a retry.
+function bootFailed(e) {
+  $('#view').innerHTML = `<div class="card" style="max-width:460px;margin:12vh auto;text-align:center;padding:28px">
+    <h2 class="brand-font" style="margin:0 0 8px;font-size:28px;font-weight:400">Couldn't load the Hub</h2>
+    <p class="muted" style="margin:0 0 18px">${esc(e && e.message || 'Check your internet connection.')} You're still signed in.</p>
+    <button class="btn" id="bootRetry">Try again</button></div>`;
+  $('#bootRetry').onclick = async () => {
+    $('#view').innerHTML = skeleton();
+    try { await boot(); } catch (x) { if (x.message !== 'SESSION_EXPIRED') bootFailed(x); }
+  };
+}
+
 async function start() {
   initTheme();
   initLogin();
   $('#logoutBtn').onclick = async () => { if (!LIVE.on) { try { await api('logout', {}, { quiet: true }); } catch (e) {} } signOutLocal(); };
   $('#menuBtn').onclick = openSide;
   if (API && !/PASTE_YOUR/.test(API)) { try { await liveInit(); } catch (e) { $('#loginErr').textContent = e.message; } }
-  const saved = LIVE.on ? await liveToken() : store.get(TOKEN_KEY);
+  $('#keepIn').checked = store.get('funhub_keep_pref') !== '0';
+  let saved = LIVE.on ? await liveToken() : store.get(TOKEN_KEY);
+  const why = saved ? keep.expired() : '';
+  if (why) {
+    signOutLocal(); saved = null;
+    if (why === 'days') $('#loginErr').textContent = 'It\'s been ' + KEEP_DAYS + ' days, so please sign in again.';
+  }
   if (saved && API && !/PASTE_YOUR/.test(API)) {
     S.token = saved;
     $('#login').classList.add('hidden');
     $('#app').classList.remove('hidden');
     $('#view').innerHTML = skeleton();
-    try { await boot(); } catch (e) { if (e.message !== 'SESSION_EXPIRED') { signOutLocal(); $('#loginErr').textContent = e.message; } }
+    try { await boot(); } catch (e) { if (e.message !== 'SESSION_EXPIRED') bootFailed(e); }
   }
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
