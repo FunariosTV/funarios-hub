@@ -14,6 +14,8 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://lh3.googleusercontent.com">
+<link rel="preconnect" href="https://drive.google.com">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -876,37 +878,118 @@ function driveId(url) {
   const m = String(url || '').match(/\/d\/([A-Za-z0-9_-]{10,})|[?&]id=([A-Za-z0-9_-]{10,})/);
   return m ? (m[1] || m[2]) : '';
 }
-function driveThumb(url, size = 400) { const id = driveId(url); return id ? `https://drive.google.com/thumbnail?id=${id}&sz=w${size}` : ''; }
+function driveThumb(url, size = 400) { const id = driveId(url); return id ? `https://lh3.googleusercontent.com/d/${id}=w${size}` : ''; }
 // Turn any 2026-11-16 style dates inside a sentence into "Nov 16".
 function prettyDates(text) { return esc(text).replace(/\b(\d{4}-\d{2}-\d{2})\b/g, m => esc(fmtDate(m))); }
 
-// Photos: try Drive's public thumbnail first; if that fails (file not shared
-// publicly) ask the backend for a thumbnail. Max 4 requests at a time.
+// Photos, fastest route first:
+//   1. Google's image server directly (lh3) — one hop, and the browser keeps it cached
+//   2. Drive's thumbnail link (a redirect to the same server) for the odd file lh3 refuses
+//   3. the Hub's server, for files that aren't shared publicly — saved on this device
+//      for two weeks so it's only slow the first time.
+// The Hub remembers which route worked for each photo, so it goes straight there next time.
 const PHOTO_Q = [];
 let photoActive = 0;
-const photoCache = {};
+const photoCache = {};                      // file id -> image URL from the server (this visit)
+const PHOTO_ROUTE_KEY = 'funhub_photo_route';
+const PHOTO_STORE = 'hub-photos-v1';
+let photoRoute = {};
+try { photoRoute = JSON.parse(store.get(PHOTO_ROUTE_KEY) || '{}') || {}; } catch (e) { photoRoute = {}; }
+function photoRemember(id, stage) {
+  if (photoRoute[id] === stage) return;
+  photoRoute[id] = stage;
+  const keys = Object.keys(photoRoute);
+  if (keys.length > 3000) keys.slice(0, keys.length - 3000).forEach(k => delete photoRoute[k]);
+  clearTimeout(photoRemember.t);
+  photoRemember.t = setTimeout(() => store.set(PHOTO_ROUTE_KEY, JSON.stringify(photoRoute)), 500);
+}
+function photoUrl(id, size, stage) {
+  return stage === 1 ? `https://drive.google.com/thumbnail?id=${id}&sz=w${size}` : `https://lh3.googleusercontent.com/d/${id}=w${size}`;
+}
+function photoGiveUp(img) { img.replaceWith(Object.assign(document.createElement('span'), { textContent: img.dataset.ini || '' })); }
+function photoOk(img) { const st = Number(img.dataset.stage || 0); if (st === 1) photoRemember(img.dataset.fid, 1); }
 function photoFallback(img) {
   const id = img.dataset.fid;
-  if (!id || img.dataset.tried) { img.replaceWith(Object.assign(document.createElement('span'), { textContent: img.dataset.ini || '' })); return; }
-  img.dataset.tried = '1';
-  if (photoCache[id] !== undefined) { photoCache[id] ? (img.src = photoCache[id]) : photoFallback(img); return; }
+  if (!id) return photoGiveUp(img);
+  const st = Number(img.dataset.stage || 0);
+  if (st === 0) { img.dataset.stage = '1'; img.src = photoUrl(id, img.dataset.sz || 400, 1); return; }
+  if (st >= 2) return photoGiveUp(img);
+  img.dataset.stage = '2';
+  photoRemember(id, 2);
+  photoFromServer(img);
+}
+function photoFromServer(img) {
+  const id = img.dataset.fid;
+  if (photoCache[id] !== undefined) { photoCache[id] ? (img.src = photoCache[id]) : photoGiveUp(img); return; }
   PHOTO_Q.push(img); pumpPhotos();
 }
+async function photoStoreGet(id) {
+  try {
+    if (!window.caches) return null;
+    const c = await caches.open(PHOTO_STORE);
+    const r = await c.match('/__photo/' + id);
+    if (!r) return null;
+    if (Date.now() - Number(r.headers.get('x-saved') || 0) > 14 * 864e5) { c.delete('/__photo/' + id); return null; }
+    return URL.createObjectURL(await r.blob());
+  } catch (e) { return null; }
+}
+async function photoStorePut(id, dataUrl) {
+  try {
+    if (!window.caches) return;
+    const blob = await (await fetch(dataUrl)).blob();
+    const c = await caches.open(PHOTO_STORE);
+    await c.put('/__photo/' + id, new Response(blob, { headers: { 'content-type': blob.type || 'image/jpeg', 'x-saved': String(Date.now()) } }));
+  } catch (e) {}
+}
 function pumpPhotos() {
-  while (photoActive < 4 && PHOTO_Q.length) {
+  while (photoActive < 6 && PHOTO_Q.length) {
     const img = PHOTO_Q.shift();
     if (!img.isConnected) continue;
+    const id = img.dataset.fid;
+    if (photoCache[id] !== undefined) { photoFromServer(img); continue; }
     photoActive++;
-    api('photo', { fileId: img.dataset.fid }, { quiet: true })
-      .then(r => { photoCache[img.dataset.fid] = r.dataUrl || ''; if (r.dataUrl) img.src = r.dataUrl; else photoFallback(img); })
-      .catch(() => { photoCache[img.dataset.fid] = ''; photoFallback(img); })
+    (async () => {
+      let src = await photoStoreGet(id);
+      if (!src) {
+        const r = await api('photo', { fileId: id }, { quiet: true });
+        src = r.dataUrl || '';
+        if (src) photoStorePut(id, src);
+      }
+      return src;
+    })()
+      .then(src => { photoCache[id] = src; if (src) img.src = src; else { photoRemember(id, -Date.now()); photoGiveUp(img); } })
+      .catch(() => { photoCache[id] = ''; photoGiveUp(img); })
       .finally(() => { photoActive--; pumpPhotos(); });
   }
 }
+// Photos that only the server can give are started as soon as they're on the page.
+function photoKick() {
+  clearTimeout(photoKick.t);
+  photoKick.t = setTimeout(() => $$('img[data-stage="2"]:not([data-q])').forEach(img => { img.dataset.q = '1'; photoFromServer(img); }), 0);
+}
+const BLANK_GIF = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
 function photoImg(url, size, ini, extra = '') {
   const id = driveId(url);
   if (!id) return esc(ini || '');
-  return `<img loading="lazy" src="${esc(driveThumb(url, size))}" alt="" data-fid="${esc(id)}" data-ini="${esc(ini || '')}" referrerpolicy="no-referrer" onerror="photoFallback(this)" ${extra}>`;
+  let stage = photoRoute[id] || 0;
+  // The server already told us there's no photo it can open: show initials now, check again in 3 days.
+  if (stage < 0) { if (Date.now() + stage < 3 * 864e5) return esc(ini || ''); stage = 2; }
+  const attrs = `alt="" data-fid="${esc(id)}" data-sz="${size}" data-stage="${stage}" data-ini="${esc(ini || '')}" referrerpolicy="no-referrer" decoding="async" onload="photoOk(this)" onerror="photoFallback(this)" ${extra}`;
+  if (stage === 2) {
+    if (photoCache[id]) return `<img src="${esc(photoCache[id])}" ${attrs}>`;
+    photoKick();
+    return `<img src="${BLANK_GIF}" ${attrs}>`;
+  }
+  return `<img loading="lazy" src="${esc(photoUrl(id, size, stage))}" ${attrs}>`;
+}
+// Fetch a few photos ahead of time (e.g. the newest actor submissions) so the page opens with them showing.
+function warmPhotos(urls, size) {
+  urls.slice(0, 24).forEach(u => {
+    const id = driveId(u);
+    if (!id || photoRoute[id] === 2 || photoRoute[id] < 0) return;
+    const im = new Image(); im.referrerPolicy = 'no-referrer'; im.decoding = 'async';
+    im.src = photoUrl(id, size, photoRoute[id] || 0);
+  });
 }
 function urlsIn(text) { return (String(text || '').match(/https?:\/\/[^\s,]+/g) || []); }
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
@@ -1011,24 +1094,139 @@ async function api(action, data = {}, opts = {}) {
       throw new Error('SESSION_EXPIRED');
     }
     if (!out.ok) throw new Error(out.error || 'Something went wrong.');
+    if (!READ_ACTIONS.has(action)) { swrForgetShowing(); swrStale(); }
     return out;
   } finally { setBusy(-1); }
 }
 
-// Cached module rows (refetched when stale or forced).
+// ---------- instant page switching ----------
+// Every page keeps the last data it showed. Opening a page again draws it at once
+// from that copy, then quietly checks the server and redraws only if something
+// changed. Pages you're likely to open next are loaded in the background.
+const FRESH_MS = () => (LIVE.on ? 300000 : 30000);   // live mode is told about every change, so trust it longer
+const SWR = {};            // "action|params" -> { out, json, at }
+const SWR_FLY = {};        // requests already on their way (shared, never sent twice)
+const ROWS_FLY = {};
+let ROUTE_USES = new Set(); // data the page on screen was drawn from
+// Actions that only read. Anything else changes data, so cached pages get rechecked.
+const READ_ACTIONS = new Set(['config', 'bootstrap', 'home', 'payroll', 'calendar', 'analytics', 'actorHome', 'photo', 'list', 'emailPreview',
+  'adminUsers', 'adminGetPermissions', 'adminGetSettings', 'adminSessions', 'calendarStatus', 'adminDbStatus', 'adminPushStatus',
+  'actorFormBlank', 'chatNotify', 'pushSubscribe', 'pushUnsubscribe', 'pushTest', 'pushPrefs']);
+function swrKey(action, data) { return action + '|' + JSON.stringify(data || {}); }
+function swrStore(action, data, out) {
+  const e = { out, json: JSON.stringify(out), at: Date.now() };
+  SWR[swrKey(action, data)] = e;
+  // Payroll's first visit asks for "the current period"; file it under the real period too.
+  if (action === 'payroll' && out && out.payroll && out.payroll.period && data && data.period !== out.payroll.period.key)
+    SWR[swrKey(action, Object.assign({}, data, { period: out.payroll.period.key }))] = e;
+  return e;
+}
+function swrFetch(action, data) {
+  const k = swrKey(action, data);
+  if (!SWR_FLY[k]) SWR_FLY[k] = api(action, data, { quiet: true, read: true })
+    .then(out => { const old = SWR[k]; const e = swrStore(action, data, out); return { out, changed: !old || old.json !== e.json }; })
+    .finally(() => { delete SWR_FLY[k]; });
+  return SWR_FLY[k];
+}
+// Read-only server call with an instant answer when we've seen it before.
+async function apiFast(action, data = {}) {
+  const k = swrKey(action, data);
+  ROUTE_USES.add('a:' + k);
+  const c = SWR[k];
+  if (c) {
+    if (Date.now() - c.at > FRESH_MS()) swrFetch(action, data).then(r => { if (r.changed) refreshIfShowing('a:' + k); }).catch(() => {});
+    return c.out;
+  }
+  return (await swrFetch(action, data)).out;
+}
+function swrStale() { Object.values(SWR).forEach(e => { e.at = 0; }); Object.values(S.cache).forEach(c => { c.at = 0; }); }
+function swrForgetShowing() {
+  const used = new Set();
+  ROUTE_USES.forEach(u => { if (u.startsWith('a:') && SWR[u.slice(2)]) used.add(SWR[u.slice(2)]); });
+  Object.keys(SWR).forEach(k => { if (used.has(SWR[k])) delete SWR[k]; });
+}
+// Redraw the page on screen with newer data, but never while someone is typing or has a form open.
+let refreshTimer = null;
+function refreshIfShowing(use) {
+  if (!ROUTE_USES.has(use) || !S.boot) return;
+  clearTimeout(refreshTimer);
+  const tryIt = () => {
+    const busy = stack.length || (document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && $('#view').contains(document.activeElement));
+    if (busy) { refreshTimer = setTimeout(tryIt, 1500); return; }
+    renderRoute({ soft: true });
+  };
+  tryIt();
+}
+
+// Cached module rows. Shown instantly when we have them, refreshed in the background when old.
+function fetchRows(moduleKey) {
+  if (ROWS_FLY[moduleKey]) return ROWS_FLY[moduleKey];
+  return ROWS_FLY[moduleKey] = (async () => {
+    let list;
+    if (LIVE.on) {
+      setBusy(1);
+      try { list = await liveRows(moduleKey); }
+      catch (e) { if (e.message === 'SESSION_EXPIRED' && !(await liveStillSignedIn())) { signOutLocal(); throw e; } list = (await api('list', { module: moduleKey }, { read: true })).rows; }
+      finally { setBusy(-1); }
+    } else list = (await api('list', { module: moduleKey }, { read: true })).rows;
+    const old = S.cache[moduleKey];
+    const changed = !old || JSON.stringify(old.rows) !== JSON.stringify(list);
+    // Keep the same array when nothing changed, so pages holding it stay in step.
+    if (old && !changed) old.at = Date.now(); else S.cache[moduleKey] = { rows: list, at: Date.now() };
+    return { rows: S.cache[moduleKey].rows, changed };
+  })().finally(() => { delete ROWS_FLY[moduleKey]; });
+}
 async function rows(moduleKey, force) {
+  ROUTE_USES.add('r:' + moduleKey);
   const c = S.cache[moduleKey];
-  // Live mode: the cache is dropped the moment anyone changes this section, so it can live longer.
-  if (!force && c && Date.now() - c.at < (LIVE.on ? 600000 : 60000)) return c.rows;
-  let list;
-  if (LIVE.on) {
-    setBusy(1);
-    try { list = await liveRows(moduleKey); }
-    catch (e) { if (e.message === 'SESSION_EXPIRED' && !(await liveStillSignedIn())) { signOutLocal(); throw e; } list = (await api('list', { module: moduleKey })).rows; }
-    finally { setBusy(-1); }
-  } else list = (await api('list', { module: moduleKey })).rows;
-  S.cache[moduleKey] = { rows: list, at: Date.now() };
-  return list;
+  if (!force && c) {
+    if (Date.now() - c.at > (LIVE.on ? 600000 : 60000)) fetchRows(moduleKey).then(r => { if (r.changed) refreshIfShowing('r:' + moduleKey); }).catch(() => {});
+    return c.rows;
+  }
+  return (await fetchRows(moduleKey)).rows;
+}
+
+// Warm up what the person is likely to open next.
+function calRange() {
+  const today = todayIso();
+  if (!CAL.month) CAL.month = today.slice(0, 7);
+  if (!CAL.mode) CAL.mode = window.innerWidth < 820 ? 'agenda' : 'month';
+  const [y, mo] = CAL.month.split('-').map(Number);
+  const first = `${y}-${pad2(mo)}-01`;
+  const gridStart = addDays(first, -isoToDate(first).getUTCDay());
+  const gridEnd = addDays(gridStart, 41);
+  const from = CAL.mode === 'agenda' ? (CAL.month === today.slice(0, 7) ? today : first) : gridStart;
+  const to = CAL.mode === 'agenda' ? addDays(from, 45) : gridEnd;
+  return { today, y, mo, first, gridStart, gridEnd, from, to };
+}
+function prefetchRoute(hash) {
+  if (!S.boot || isActor()) return;
+  const h = String(hash || '').replace(/^#\/?/, '');
+  const [name, key] = h.split('/');
+  const quiet = p => { if (p && p.catch) p.catch(() => {}); };
+  const warmA = (a, d) => { const c = SWR[swrKey(a, d)]; if (!c || Date.now() - c.at > FRESH_MS()) quiet(swrFetch(a, d)); };
+  const warmR = k => { const c = S.cache[k]; if (!c || Date.now() - c.at > (LIVE.on ? 600000 : 60000)) quiet(fetchRows(k)); };
+  if (name === 'home' || !name) warmA('home', {});
+  else if (name === 'payroll' && modOf('payroll')) warmA('payroll', { period: PAY_PERIOD });
+  else if (name === 'calendar' && modOf('calendar')) { const r = calRange(); warmA('calendar', { from: r.from, to: r.to }); }
+  else if (name === 'm' && key && modOf(key) && !modOf(key).computed) {
+    warmR(key);
+    if (key === 'talent' && !warmPhotos.done) {
+      warmPhotos.done = true;
+      const go2 = () => { const c = S.cache.talent; if (!c) return; const list = c.rows.slice().sort((a, b) => cmp(b.submitted, a.submitted)); warmPhotos(list.map(r => urlsIn(r.headshots)[0] || r.headshots), 400); };
+      if (S.cache.talent) go2(); else if (ROWS_FLY.talent) ROWS_FLY.talent.then(go2, () => {});
+    }
+  }
+}
+function prefetchAll() {
+  if (!S.boot || isActor()) return;
+  const idle = window.requestIdleCallback || (fn => setTimeout(fn, 200));
+  // Server pages first (these are the slow ones), then each section's list.
+  const jobs = ['#/home', '#/payroll', '#/calendar'];
+  if (LIVE.on) S.boot.modules.filter(m => !m.hidden && !m.computed).forEach(m => jobs.push('#/m/' + m.key));
+  let i = 0;
+  const next = () => { if (!S.boot || i >= jobs.length) return; prefetchRoute(jobs[i++]); setTimeout(() => idle(next), LIVE.on ? 120 : 400); };
+  setTimeout(() => idle(next), 600);
 }
 function patchCache(moduleKey, row, removeId) {
   const c = S.cache[moduleKey];
@@ -1038,6 +1236,7 @@ function patchCache(moduleKey, row, removeId) {
   if (i >= 0) c.rows[i] = row; else c.rows.push(row);
 }
 function invalidate(...keys) { keys.forEach(k => delete S.cache[k]); }
+function swrReset() { Object.keys(SWR).forEach(k => delete SWR[k]); ROUTE_USES = new Set(); }
 
 // ---------- permissions ----------
 const LEVELS = ['none', 'own', 'view', 'edit', 'full'];
@@ -1169,7 +1368,14 @@ function prettyUrl(u) {
 
 // ---------- router ----------
 const VIEWS = {};       // name -> render(arg) function
-function go(hash) { if (location.hash !== hash) location.hash = hash; else renderRoute(); }
+function go(hash) { markNav(hash); if (location.hash !== hash) location.hash = hash; else renderRoute(); }
+// Light up the tapped tab right away, before the page has drawn.
+function markNav(hash) {
+  const h = String(hash || '').replace(/^#\/?/, '').split('/');
+  const key = h[0] === 'm' ? h[1] : (h[0] || 'home');
+  $$('#nav .nav-item').forEach(b => b.classList.toggle('active', b.dataset.route === key));
+  $$('#bottomNav button[data-route]').forEach(b => b.classList.toggle('on', b.dataset.route === key));
+}
 function parseHash() {
   const h = location.hash.replace(/^#\/?/, '');
   const [name, ...rest] = h.split('/');
@@ -1195,6 +1401,7 @@ async function renderOnce(soft) {
   if (!soft) closeAll();
   if (isActor() && newRoute.name !== 'my') newRoute = { name: 'my', arg: '' };
   S.route = newRoute;
+  ROUTE_USES = new Set();
   const { name, arg } = S.route;
   const main = $('#view');
   $('#side').classList.remove('open');
@@ -1364,7 +1571,9 @@ async function liveApply() {
   if (busy) { clearTimeout(LIVE.timer); LIVE.timer = setTimeout(liveApply, 1500); return; }
   const dirty = new Set(LIVE.dirty); LIVE.dirty.clear();
   if (dirty.has('#access')) { try { S.boot = (await api('bootstrap', {}, { quiet: true })); buildNav(); } catch (e) {} }
-  if (dirty.has('*') || dirty.has('#access')) S.cache = {}; else dirty.forEach(k => delete S.cache[k]);
+  if (dirty.has('#access')) { S.cache = {}; swrReset(); }
+  else if (dirty.has('*')) swrStale();
+  else { dirty.forEach(k => { if (S.cache[k]) S.cache[k].at = 0; }); Object.values(SWR).forEach(e => { e.at = 0; }); }
   if (liveAffectsScreen(dirty)) renderRoute({ soft: true });
 }
 function liveBadge() {
@@ -1405,7 +1614,7 @@ function buildNav() {
   if (isActor()) html = `<div class="nav-group"><button class="nav-item" data-route="my" data-href="#/my">${icon('clapper')}<span>My Shoots</span></button></div>`;
   else if (S.boot.isAdmin || String(S.boot.user.role).toLowerCase() === 'owner') html = html.replace('</div>', `<button class="nav-item" data-route="analytics" data-href="#/analytics">${icon('chart')}<span>Analytics</span></button></div>`);
   $('#nav').innerHTML = html;
-  $$('#nav .nav-item').forEach(b => b.onclick = () => go(b.dataset.href || '#/home'));
+  $$('#nav .nav-item').forEach(b => { b.onclick = () => go(b.dataset.href || '#/home'); b.onpointerenter = b.onpointerdown = () => prefetchRoute(b.dataset.href || '#/home'); });
 
   const bottom = ['home'].concat(BOTTOM_PREF.slice(1).filter(k => mods.some(m => m.key === k))).slice(0, 4);
   $('#bottomNav').innerHTML = bottom.map(k => {
@@ -1413,7 +1622,7 @@ function buildNav() {
     const label = k === 'home' ? 'Home' : (m.label.split(' ')[0]);
     return `<button data-route="${k}" data-href="${k === 'home' ? '#/home' : routeFor(k)}">${icon(k === 'home' ? 'home' : m.icon)}${esc(label)}</button>`;
   }).join('') + `<button id="moreBtn">${icon('menu')}More</button>`;
-  $$('#bottomNav button[data-href]').forEach(b => b.onclick = () => go(b.dataset.href));
+  $$('#bottomNav button[data-href]').forEach(b => { b.onclick = () => go(b.dataset.href); b.onpointerdown = () => prefetchRoute(b.dataset.href); });
   $('#moreBtn').onclick = openSide;
   if (isActor()) $('#bottomNav').innerHTML = '';
 
@@ -1457,10 +1666,13 @@ async function boot() {
   renderRoute();
   if (LIVE.on) liveStart();
   if (window.hubPush) hubPush.onBoot();
+  prefetchAll();
 }
 
 function signOutLocal() {
-  S.token = null; S.boot = null; S.cache = {};   // cleared first so Supabase's "signed out" echo doesn't run this twice
+  S.token = null; S.boot = null; S.cache = {}; swrReset();   // cleared first so Supabase's "signed out" echo doesn't run this twice
+  try { if (window.caches) caches.delete(PHOTO_STORE); } catch (e) {}
+  photoRoute = {}; store.del(PHOTO_ROUTE_KEY); Object.keys(photoCache).forEach(k => delete photoCache[k]);
   if (LIVE.on) liveSignOut();
   keep.clear();
   store.del(TOKEN_KEY);
@@ -2471,7 +2683,7 @@ function bytesToB64(u) { let s = ''; for (let i = 0; i < u.length; i += 8192) s 
 const fmt12 = t => { if (!t) return 'TBD'; const [h, m] = t.split(':').map(Number); return ((h % 12) || 12) + ':' + String(m).padStart(2, '0') + (h < 12 ? ' AM' : ' PM'); };
 
 VIEWS.my = async function (_, main) {
-  const h = (await api('actorHome')).home;
+  const h = (await apiFast('actorHome')).home;
   const first = String(h.name || '').split(/\s+/)[0] || 'there';
   const pw = h.paperwork;
   const paperRow = (key, label, done, desc) => `<div style="display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--line)">
@@ -2592,7 +2804,7 @@ async function openPaperwork(kind, shoot, me) {
 
 /* ---------- analytics.js ---------- */
 VIEWS.analytics = async function (_, main) {
-  const a = (await api('analytics')).analytics;
+  const a = (await apiFast('analytics')).analytics;
   if (!a) { main.innerHTML = header('Analytics') + '<div class="empty"><b>No analytics yet.</b></div>'; return; }
   const n = x => Number(x || 0).toLocaleString();
   const er = (i, v) => v ? (i / v * 100).toFixed(1) + '%' : '—';
@@ -2628,7 +2840,7 @@ VIEWS.analytics = async function (_, main) {
    ===================================================================== */
 
 VIEWS.home = async function (_, main) {
-  const out = await api('home');
+  const out = await apiFast('home');
   const h = out.home, c = h.cards;
   const u = S.boot.user;
   const hour = Number(new Intl.DateTimeFormat('en-US', { hour: 'numeric', hourCycle: 'h23', timeZone: S.boot.settings.timezone || 'America/New_York' }).format(new Date()));
@@ -2861,7 +3073,7 @@ MODCFG.attendance.top = (box) => {
 let PAY_PERIOD = null;
 
 VIEWS.payroll = async function (_, main) {
-  const out = await api('payroll', { period: PAY_PERIOD });
+  const out = await apiFast('payroll', { period: PAY_PERIOD });
   const p = out.payroll;
   PAY_PERIOD = p.period.key;
   const open = {};
@@ -3127,16 +3339,8 @@ const CAL = { month: null, mode: null, hide: {} };
 const CAL_TYPES = [['Shoot', 'var(--red)'], ['Release', 'var(--green)'], ['Deadline', 'var(--amber)'], ['Meeting', 'var(--blue)'], ['Task', 'var(--purple)'], ['Event', 'var(--dim)']];
 
 VIEWS.calendar = async function (_, main) {
-  const today = todayIso();
-  if (!CAL.month) CAL.month = today.slice(0, 7);
-  if (!CAL.mode) CAL.mode = window.innerWidth < 820 ? 'agenda' : 'month';
-  const [y, mo] = CAL.month.split('-').map(Number);
-  const first = `${y}-${pad2(mo)}-01`;
-  const gridStart = addDays(first, -isoToDate(first).getUTCDay());
-  const gridEnd = addDays(gridStart, 41);
-  const from = CAL.mode === 'agenda' ? (CAL.month === today.slice(0, 7) ? today : first) : gridStart;
-  const to = CAL.mode === 'agenda' ? addDays(from, 45) : gridEnd;
-  const items = (await api('calendar', { from, to })).items;
+  const { today, y, mo, first, gridStart, gridEnd, from, to } = calRange();
+  const items = (await apiFast('calendar', { from, to })).items;
   const vis = items.filter(i => !CAL.hide[i.type]);
   const monthName = new Date(Date.UTC(y, mo - 1, 15)).toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
